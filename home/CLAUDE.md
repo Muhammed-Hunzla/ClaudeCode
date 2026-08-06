@@ -13,6 +13,7 @@ Loaded every session. One rule per file.
 - `tooling.md`           — prefer installed skills/plugins/MCPs over hand-rolling
 - `superpowers.md`       — when to engage the Superpowers pipeline (deliberate, not always-on)
 - `claude-mem.md`        — persistent memory as a recall aid; the memory hierarchy
+- `graphify.md`          — build/refresh the codebase knowledge graph (aggressive)
 
 ## Self-routing — no manual index needed
 These are auto-discovered by Claude Code from each file's own `description`,

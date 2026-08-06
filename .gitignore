@@ -4,6 +4,9 @@ config/mcp.json
 # Claude Code project-local permission state
 .claude/settings.local.json
 
+# Graphify generated output
+graphify-out/
+
 # OS / editor noise
 .DS_Store
 *.swp
