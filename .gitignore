@@ -1,0 +1,11 @@
+# Real MCP config holds API keys — never commit it. Ship mcp.example.json instead.
+config/mcp.json
+
+# Claude Code project-local permission state
+.claude/settings.local.json
+
+# OS / editor noise
+.DS_Store
+*.swp
+.idea/
+.vscode/

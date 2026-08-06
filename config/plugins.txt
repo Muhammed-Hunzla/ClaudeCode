@@ -1,0 +1,13 @@
+# Plugins to install — one per line.
+# Format: whatever `claude plugin install <value>` accepts.
+# Lines starting with # and blank lines are ignored.
+# Failures are non-fatal (60s timeout each) so setup always completes.
+#
+# --- active ---
+superpowers@superpowers-marketplace
+claude-mem@thedotmack
+
+# Add more plugins below, e.g.:
+# code-review
+# pr-review
+# typescript-lsp

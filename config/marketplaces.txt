@@ -1,0 +1,23 @@
+# Plugin marketplaces to add — one per line.
+# Format: a marketplace identifier or git URL accepted by:
+#   claude plugin marketplace add <this-value>
+# Lines starting with # and blank lines are ignored.
+#
+# Seeded from the previous environment. Replace identifiers with the exact
+# values `claude plugin marketplace add` expects (repo URL or known ID),
+# then uncomment.
+
+# --- active ---
+obra/superpowers-marketplace
+thedotmack/claude-mem
+
+# --- seeds (fill exact URLs, then uncomment) ---
+# claude-plugins-official
+# superpowers-dev
+# claude-skills
+# python-backend-plugins
+# ando-marketplace
+# daviguides
+# agiprolabs-claude-trading-skills
+# claude-code-plugins-plus
+# daymade-skills

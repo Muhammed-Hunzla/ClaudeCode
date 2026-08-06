@@ -1,0 +1,20 @@
+{
+  "//": "Copy this file to config/mcp.json and fill in real servers + keys.",
+  "//tip": "Enable only 3-5 servers at a time; too many tool descriptions degrade reasoning.",
+  "mcpServers": {
+    "example-stdio-server": {
+      "command": "npx",
+      "args": ["-y", "some-mcp-package"],
+      "env": {
+        "SOME_API_KEY": "YOUR_KEY_HERE"
+      }
+    },
+    "example-python-server": {
+      "command": "uvx",
+      "args": ["some-python-mcp"],
+      "env": {
+        "ANOTHER_API_KEY": "YOUR_KEY_HERE"
+      }
+    }
+  }
+}
