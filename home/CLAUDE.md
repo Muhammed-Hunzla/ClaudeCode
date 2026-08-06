@@ -7,6 +7,7 @@ only pointers. Each concern lives in its own file so nothing becomes a monolith.
 Loaded every session. One rule per file.
 
 - `code-quality.md`      — single source of truth, DRY, naming, security baseline
+- `reusability.md`       — build once, use everywhere; Rule of Three; avoid wrong abstraction
 - `git-workflow.md`      — branching, commit format, PR conventions
 - `documentation.md`     — the six-doc project standard (README, AGENTS.md, ADRs, ROADMAP, KNOWN_ISSUES)
 - `project-onboarding.md`— bringing a new OR existing project to the doc standard

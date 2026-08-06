@@ -15,6 +15,8 @@ Baseline standards for any code written or changed.
 
 ## DRY, but not premature
 - Remove real duplication; don't abstract two things that merely look alike today.
+- Full discipline — when to extract, component/module reuse, the wrong-abstraction
+  guardrail — lives in `reusability.md`. Follow it for anything reuse-related.
 
 ## Security baseline
 - Never hardcode secrets, keys, or tokens. Read from env or an ignored config file.
