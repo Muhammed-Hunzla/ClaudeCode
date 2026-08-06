@@ -12,6 +12,7 @@ Loaded every session. One rule per file.
 - `documentation.md`     — the six-doc project standard (README, AGENTS.md, ADRs, ROADMAP, KNOWN_ISSUES)
 - `project-onboarding.md`— bringing a new OR existing project to the doc standard
 - `tooling.md`           — prefer installed skills/plugins/MCPs over hand-rolling
+- `spec-first.md`        — for substantial work: clarify → spec → approve → execute
 - `superpowers.md`       — when to engage the Superpowers pipeline (deliberate, not always-on)
 - `claude-mem.md`        — persistent memory as a recall aid; the memory hierarchy
 - `graphify.md`          — build/refresh the codebase knowledge graph (aggressive)
