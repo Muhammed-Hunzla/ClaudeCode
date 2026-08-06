@@ -8,8 +8,10 @@ It runs a local worker service and captures everything locally.
 **Role: recall aid — NOT the source of truth.**
 
 ## The memory hierarchy (keep each in its lane)
-1. **Committed docs** — `.claude/docs/{DECISIONS,ROADMAP,KNOWN_ISSUES}.md`,
-   `.claude/CHANGELOG.md`. Versioned, shared, authoritative. **Source of truth.**
+1. **Local project docs** — `.claude/docs/{DECISIONS,ROADMAP,KNOWN_ISSUES}.md`,
+   `.claude/CHANGELOG.md` (gitignored, local — see `repo-hygiene.md`), plus the
+   shared `README.md`. The authoritative, deliberate project record. **Source of
+   truth for the project.**
 2. **Curated file-memory** — `~/.claude/.../memory/`. Durable personal facts and
    preferences that don't belong in a repo. Authoritative for the user.
 3. **claude-mem** — automatic recall of *what happened* across past sessions.
@@ -20,7 +22,7 @@ It runs a local worker service and captures everything locally.
   (`DECISIONS.md`) or a curated memory — not left to live only in claude-mem's DB.
   claude-mem is recall, not record.
 - **Trust, but verify.** claude-mem injects a compressed summary of prior work; if
-  it conflicts with the committed docs or the actual code, the docs and code win.
+  it conflicts with the local project docs or the actual code, the docs and code win.
 - **Don't duplicate effort.** If claude-mem already surfaced relevant prior context,
   don't re-derive it — but still confirm it against current reality before acting.
 - **It complements, never replaces, the doc discipline** in `documentation.md`.

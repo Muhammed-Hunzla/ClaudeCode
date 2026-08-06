@@ -21,11 +21,11 @@ ClaudeCode/
 ├── home/                       # MY authored config → SYMLINKED into ~/.claude/
 │   ├── CLAUDE.md               #   thin ROUTER (indexes the rules)
 │   ├── settings.json           #   theme + governance hooks
-│   ├── rules/                  #   10 always-on rules — see the router for the index
+│   ├── rules/                  #   11 always-on rules — see the router for the index
 │   ├── skills/                 #   explain-code · debug-helper · test-writer · graphify
 │   ├── agents/                 #   doc-keeper
 │   ├── commands/               #   /bootstrap
-│   └── hooks/                  #   doc-check · doc-staleness
+│   └── hooks/                  #   gitignore-claude · doc-check · doc-staleness
 │
 └── templates/                  # per-PROJECT docs, COPIED by /bootstrap
     ├── README.md               #   → project root (the only doc at root)
@@ -71,7 +71,7 @@ chmod +x setup.sh
 | `./setup.sh --dry-run` | Print actions, change nothing |
 | `./setup.sh --unlink` | Remove the symlinks it created |
 
-## Rules (10)
+## Rules (11)
 Always-on guidance, one per file, indexed by the thin `home/CLAUDE.md` router
 (the router is the source of truth):
 
@@ -84,6 +84,7 @@ Always-on guidance, one per file, indexed by the thin `home/CLAUDE.md` router
 | `project-onboarding` | new vs existing project intake |
 | `tooling` | prefer installed skills/plugins/MCPs over hand-rolling |
 | `spec-first` | clarify → spec → approve → execute for substantial work |
+| `repo-hygiene` | `.claude/` is local AI workspace, auto-gitignored; only README + code shared |
 | `superpowers` | when to engage the Superpowers pipeline (deliberate) |
 | `claude-mem` | persistent memory as a recall aid; the memory hierarchy |
 | `graphify` | build/refresh the codebase knowledge graph (aggressive) |
@@ -122,6 +123,11 @@ your-project/
 `/bootstrap` detects whether the project is **new** (author docs from a short chat)
 or **existing** (reconstruct docs from the code + git history), and never
 overwrites a file that already exists.
+
+**`.claude/` is local, never pushed.** It's your AI workspace (config, skills, specs,
+and all the docs above). The `gitignore-claude` hook auto-adds `.claude/` to each
+project's `.gitignore`, so **only `README.md` + your project code get committed** —
+the README is the single shared doc. (See the `repo-hygiene` rule.)
 
 ## License
 Personal environment setup. Fork and customize.

@@ -5,6 +5,10 @@
         "hooks": [
           {
             "type": "command",
+            "command": "bash ~/.claude/hooks/gitignore-claude.sh"
+          },
+          {
+            "type": "command",
             "command": "bash ~/.claude/hooks/doc-check.sh"
           }
         ]

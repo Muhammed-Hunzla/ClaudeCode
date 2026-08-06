@@ -7,6 +7,11 @@ Each answers one question and owns that answer — no duplication.
 lives under `.claude/`, which Claude Code auto-loads. `.claude/CLAUDE.md` is a thin
 project router that `@import`s AGENTS.md and links the rest.
 
+**Shared vs local:** `.claude/` is **gitignored — local AI workspace, never pushed**
+(see `repo-hygiene.md`). So the **README is the only shared doc**; the deep six-doc
+context under `.claude/` exists to make the AI effective on this project, for you —
+not for the repo. Keep the README strong enough to stand alone for a human.
+
 | File | Answers | Format |
 |---|---|---|
 | `README.md` (root) | What is this? How do I run it? | human front door |

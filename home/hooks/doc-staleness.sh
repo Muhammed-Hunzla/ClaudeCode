@@ -1,14 +1,29 @@
 #!/usr/bin/env bash
-# PostToolUse hook (Write|Edit|MultiEdit): if code has been modified in this repo
-# but no governance doc has been touched, nudge to update the docs.
-# Clean-root layout: docs live under .claude/. Heuristic and non-blocking.
-set -euo pipefail
+# PostToolUse hook: nudge to keep the LOCAL .claude/ docs current when code changes.
+# .claude/ is gitignored (local AI workspace), so git won't show doc changes —
+# compare file mtimes instead. Portable across macOS (BSD) and Linux (GNU).
+set -uo pipefail
 
 [[ -d .git ]] || exit 0
+mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null; }
 
-changed=$(git status --porcelain 2>/dev/null | grep -cE '\.(js|ts|tsx|py|go|rs|java|rb|php|c|cpp|sh)$' || true)
-docs_changed=$(git status --porcelain 2>/dev/null | grep -cE '\.claude/(CHANGELOG\.md|docs/(ROADMAP|KNOWN_ISSUES)\.md)' || true)
+# Newest local project-doc mtime (skip if no docs yet — doc-check handles that).
+docmax=0
+for f in .claude/CHANGELOG.md .claude/docs/ROADMAP.md .claude/docs/KNOWN_ISSUES.md .claude/docs/DECISIONS.md; do
+  [[ -f "$f" ]] || continue
+  m=$(mtime "$f"); [[ "${m:-0}" -gt "$docmax" ]] && docmax=$m
+done
+[[ "$docmax" -eq 0 ]] && exit 0
 
-if (( changed > 0 && docs_changed == 0 )); then
-  echo "[DOCS] Code changed but no .claude/ CHANGELOG/ROADMAP/KNOWN_ISSUES update yet — keep the docs living."
-fi
+# Any source file newer than the newest doc?
+newer=$(find . -type f \
+  \( -name '*.js' -o -name '*.ts' -o -name '*.tsx' -o -name '*.py' -o -name '*.go' \
+     -o -name '*.rs' -o -name '*.java' -o -name '*.rb' -o -name '*.php' \
+     -o -name '*.c' -o -name '*.cpp' -o -name '*.sh' \) \
+  -not -path './.claude/*' -not -path './node_modules/*' -not -path './.git/*' 2>/dev/null \
+  | while read -r f; do
+      m=$(mtime "$f"); if [[ "${m:-0}" -gt "$docmax" ]]; then echo x; break; fi
+    done)
+
+[[ -n "$newer" ]] && echo "[DOCS] Code is newer than your local .claude/ docs — update ROADMAP/CHANGELOG/KNOWN_ISSUES."
+exit 0
