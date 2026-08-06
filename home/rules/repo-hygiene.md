@@ -9,8 +9,9 @@ router). It is **for you and your AI — never pushed to the repo.**
 - **Only project files + `README.md` are committed and shared.** The README is the
   single shared doc at the repo root.
 - **`.claude/` is always gitignored.** Every git project's `.gitignore` must exclude
-  `.claude/`. The `gitignore-claude.sh` SessionStart hook adds it automatically if
-  missing, so this is enforced without thinking about it.
+  `.claude/`. The `gitignore-guard.sh` SessionStart hook adds it automatically if
+  missing (it also guards secret files — see `secrets.md`), so this is enforced
+  without thinking about it.
 - Never `git add` anything under `.claude/`. If you catch `.claude/` staged, unstage
   it and make sure it's in `.gitignore`.
 

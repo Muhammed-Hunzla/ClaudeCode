@@ -14,6 +14,7 @@ Loaded every session. One rule per file.
 - `tooling.md`           — prefer installed skills/plugins/MCPs over hand-rolling
 - `spec-first.md`        — for substantial work: clarify → spec → approve → execute
 - `repo-hygiene.md`      — `.claude/` is local AI workspace; never pushed (only README + code)
+- `secrets.md`           — creds/keys in gitignored `.env`; env-reference, never paste to chat
 - `superpowers.md`       — when to engage the Superpowers pipeline (deliberate, not always-on)
 - `claude-mem.md`        — persistent memory as a recall aid; the memory hierarchy
 - `graphify.md`          — build/refresh the codebase knowledge graph (aggressive)
