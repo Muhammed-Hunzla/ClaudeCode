@@ -30,4 +30,11 @@ if command -v claude >/dev/null 2>&1; then
   fi
   echo "[post-install] installing Playwright browser (chromium)"
   npx --yes playwright install chromium 2>&1 | tail -2 || echo "[post-install] browser install had issues (non-fatal)"
+
+  # Firecrawl MCP — keyless (scrape + search work with no key; crawl/extract need
+  # FIRECRAWL_API_KEY in the environment, per secrets.md).
+  if ! claude mcp list 2>/dev/null | grep -qi '^firecrawl'; then
+    echo "[post-install] registering Firecrawl MCP (keyless)"
+    claude mcp add --scope user firecrawl -- npx -y firecrawl-mcp 2>&1 | tail -1 || echo "[post-install] firecrawl MCP add failed (non-fatal)"
+  fi
 fi

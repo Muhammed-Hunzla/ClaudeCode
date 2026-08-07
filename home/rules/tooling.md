@@ -16,6 +16,14 @@ tool already does it.
 - Skills/agents/commands are auto-surfaced by their descriptions — read them.
 - MCP tools may be deferred; search for them before assuming they're absent.
 
+## Fetching web content — pick the right tool
+- **Your own app** (drive/test it, click/fill/assert, screenshot) → **Playwright MCP**
+  (visible browser; see `verification.md`).
+- **Quick single-page read or a web search** → built-in **WebFetch / WebSearch**.
+- **External web content at scale** — crawl a whole docs site, structured JSON
+  extraction, JS-heavy/anti-bot pages → **Firecrawl MCP** (`scrape`/`search` are
+  keyless; `crawl`/`map`/`extract` need `FIRECRAWL_API_KEY` in the env, per `secrets.md`).
+
 ## Guardrail
 Don't enable more than ~3–5 MCP servers at once — too many tool descriptions
 degrade reasoning. Swap based on the current task.
