@@ -6,6 +6,7 @@ only pointers. Each concern lives in its own file so nothing becomes a monolith.
 ## Always-on rules — `~/.claude/rules/`
 Loaded every session. One rule per file.
 
+- `workflow.md`          — **the one process (master map)**: phases + which rule/tool owns each; read this first
 - `code-quality.md`      — single source of truth, DRY, naming, security baseline
 - `reusability.md`       — build once, use everywhere; Rule of Three; avoid wrong abstraction
 - `git-workflow.md`      — branching, commit format, PR conventions

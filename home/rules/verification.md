@@ -1,5 +1,8 @@
 # Verification — "done" means verified, not written
 
+> This is the **Verify + Report phases** of `workflow.md`. It applies whoever
+> executed the build — directly or via Superpowers' TDD/review.
+
 **"Looks done" is a weak signal.** Never report a task done until it is proven done
 with **externally-checkable evidence** — tests, a build, runtime behavior, a browser
 assertion, a screenshot — not narrative "this looks right." This is the last phase of

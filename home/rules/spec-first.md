@@ -1,5 +1,9 @@
 # Spec-first — clarify before building
 
+> This is the **Spec phase** of `workflow.md`. It may be executed directly or by
+> Superpowers' brainstorming — either way it must cover the checklist below. Don't
+> run it as a *separate* pass on top of a Superpowers brainstorm.
+
 For substantial work, don't jump straight to code from a one-line request. First
 **elicit the full requirement, cover the edge cases, write a short spec, get one
 quick approval, then execute.** Most bad output comes from an underspecified prompt;

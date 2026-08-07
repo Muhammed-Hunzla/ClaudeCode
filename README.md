@@ -21,7 +21,7 @@ ClaudeCode/
 ├── home/                       # MY authored config → SYMLINKED into ~/.claude/
 │   ├── CLAUDE.md               #   thin ROUTER (indexes the rules)
 │   ├── settings.json           #   theme + governance hooks
-│   ├── rules/                  #   14 always-on rules — see the router for the index
+│   ├── rules/                  #   15 always-on rules — see the router for the index
 │   ├── skills/                 #   explain-code · debug-helper · test-writer · graphify
 │   ├── agents/                 #   doc-keeper
 │   ├── commands/               #   /bootstrap
@@ -71,12 +71,13 @@ chmod +x setup.sh
 | `./setup.sh --dry-run` | Print actions, change nothing |
 | `./setup.sh --unlink` | Remove the symlinks it created |
 
-## Rules (14)
+## Rules (15)
 Always-on guidance, one per file, indexed by the thin `home/CLAUDE.md` router
 (the router is the source of truth):
 
 | Rule | Governs |
 |---|---|
+| `workflow` | **the one process (master map)** — phases + which rule/tool owns each |
 | `code-quality` | single source of truth, naming, security baseline |
 | `reusability` | build once / use everywhere; Rule of Three; wrong-abstraction guardrail |
 | `git-workflow` | branching, commit format, PR conventions |

@@ -7,6 +7,13 @@ using ephemeral subagents and git worktrees. Its skills auto-trigger by context.
 
 **Policy: deliberate — not always-on.** Match the ceremony to the task.
 
+**Superpowers is an executor, not a process.** It runs the phases defined in
+`workflow.md` (the one process) — it is *not* a second pipeline. When you engage it,
+it must satisfy each phase's standard (the rules) and call each phase's capability —
+in particular, **any UI it builds must consult UI/UX Pro Max at the Design phase**
+(see `premium-design.md`). Don't also run `spec-first` separately when Superpowers'
+brainstorming is executing the Spec phase — its brainstorm covers that checklist.
+
 ## Use Superpowers for
 - Non-trivial or multi-step features, and greenfield work worth a written plan.
 - Anything where TDD, systematic debugging, or a review pass genuinely adds value.

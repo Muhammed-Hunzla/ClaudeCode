@@ -5,6 +5,10 @@ Default to **premium, intentional design** on any UI work — never the generic
 for completion over craft). Treat design as a first-class part of the task, not an
 afterthought.
 
+> This is the **Design phase** of `workflow.md`, and it is **not optional based on who
+> builds**: any UI work consults UI/UX Pro Max here — whether executed directly or by
+> Superpowers.
+
 ## Use the design skill first
 Before building any UI, consult **UI/UX Pro Max** (installed skill) for the layout,
 style, color palette, typography, motion, and UX guidance for the stack. Pull from
