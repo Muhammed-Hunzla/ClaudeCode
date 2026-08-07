@@ -127,7 +127,7 @@ or **existing** (reconstruct docs from the code + git history), and never
 overwrites a file that already exists.
 
 **`.claude/` is local, never pushed.** It's your AI workspace (config, skills, specs,
-and all the docs above). The `gitignore-claude` hook auto-adds `.claude/` to each
+and all the docs above). The `gitignore-guard` hook auto-adds `.claude/` to each
 project's `.gitignore`, so **only `README.md` + your project code get committed** —
 the README is the single shared doc. (See the `repo-hygiene` rule.)
 
