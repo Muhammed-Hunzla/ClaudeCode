@@ -37,4 +37,17 @@ if command -v claude >/dev/null 2>&1; then
     echo "[post-install] registering Firecrawl MCP (keyless)"
     claude mcp add --scope user firecrawl -- npx -y firecrawl-mcp 2>&1 | tail -1 || echo "[post-install] firecrawl MCP add failed (non-fatal)"
   fi
+
+  # Chrome DevTools MCP — diagnose/measure (perf, Web Vitals, Lighthouse, console/network).
+  if ! claude mcp list 2>/dev/null | grep -qi '^chrome-devtools'; then
+    echo "[post-install] registering Chrome DevTools MCP"
+    claude mcp add --scope user chrome-devtools -- npx -y chrome-devtools-mcp@latest 2>&1 | tail -1 || echo "[post-install] chrome-devtools MCP add failed (non-fatal)"
+  fi
+
+  # Browser MCP — drives your REAL logged-in Chrome. Server registered here, but it
+  # only works after you install + connect its Chrome extension (manual, one-time).
+  if ! claude mcp list 2>/dev/null | grep -qi '^browsermcp'; then
+    echo "[post-install] registering Browser MCP (needs its Chrome extension — see README)"
+    claude mcp add --scope user browsermcp -- npx -y @browsermcp/mcp@latest 2>&1 | tail -1 || echo "[post-install] browsermcp MCP add failed (non-fatal)"
+  fi
 fi

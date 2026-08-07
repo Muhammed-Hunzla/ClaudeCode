@@ -16,9 +16,16 @@ tool already does it.
 - Skills/agents/commands are auto-surfaced by their descriptions — read them.
 - MCP tools may be deferred; search for them before assuming they're absent.
 
-## Fetching web content — pick the right tool
-- **Your own app** (drive/test it, click/fill/assert, screenshot) → **Playwright MCP**
-  (visible browser; see `verification.md`).
+## Web & browser tools — pick the right one
+- **Drive/test your own app** (click/fill/assert, screenshot, multi-browser, CI tests)
+  → **Playwright MCP** (visible browser; see `verification.md`).
+- **Diagnose / measure** a page (why it's slow/broken: performance, Web Vitals,
+  Lighthouse, console errors, network) → **Chrome DevTools MCP**. Pairs with Playwright:
+  Playwright *acts*, DevTools *observes*.
+- **Your REAL, logged-in Chrome** (auth-gated flows, admin dashboards, your sessions)
+  → **Browser MCP** (extension-based). ⚠️ It operates your live browser with all your
+  logins/2FA — enable it only for a task that genuinely needs your real session, and
+  treat it like a credential (see `secrets.md`). Prefer Playwright for ordinary testing.
 - **Quick single-page read or a web search** → built-in **WebFetch / WebSearch**.
 - **External web content at scale** — crawl a whole docs site, structured JSON
   extraction, JS-heavy/anti-bot pages → **Firecrawl MCP** (`scrape`/`search` are

@@ -48,5 +48,8 @@ affected-path check; a feature or UI change needs the full ladder including brow
 Prefer externally-checkable signals over self-review at every level.
 
 ## Tools
-Use the installed `verify` and `run` skills, Playwright (MCP/CLI) for browser checks,
-and Superpowers' TDD/finish phase where it fits.
+Use the installed `verify` and `run` skills, Playwright (MCP/CLI) for driving/asserting
+the UI, and Superpowers' TDD/finish phase where it fits. When a page is slow, janky, or
+failing for an unclear reason, use **Chrome DevTools MCP** to measure it (performance /
+Web Vitals / Lighthouse) and inspect console + network — that's the "why", which a
+Playwright screenshot can't give (see `tooling.md`).
