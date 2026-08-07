@@ -19,6 +19,7 @@ Loaded every session. One rule per file.
 - `superpowers.md`       — when to engage the Superpowers pipeline (deliberate, not always-on)
 - `claude-mem.md`        — persistent memory as a recall aid; the memory hierarchy
 - `graphify.md`          — build/refresh the codebase knowledge graph (aggressive)
+- `premium-design.md`    — default to premium craft on UI; use UI/UX Pro Max; match the project
 
 ## Self-routing — no manual index needed
 These are auto-discovered by Claude Code from each file's own `description`,

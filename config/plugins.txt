@@ -6,6 +6,7 @@
 # --- active ---
 superpowers@superpowers-marketplace
 claude-mem@thedotmack
+ui-ux-pro-max@ui-ux-pro-max-skill
 
 # Add more plugins below, e.g.:
 # code-review

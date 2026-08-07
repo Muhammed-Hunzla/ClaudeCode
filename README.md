@@ -21,7 +21,7 @@ ClaudeCode/
 ├── home/                       # MY authored config → SYMLINKED into ~/.claude/
 │   ├── CLAUDE.md               #   thin ROUTER (indexes the rules)
 │   ├── settings.json           #   theme + governance hooks
-│   ├── rules/                  #   13 always-on rules — see the router for the index
+│   ├── rules/                  #   14 always-on rules — see the router for the index
 │   ├── skills/                 #   explain-code · debug-helper · test-writer · graphify
 │   ├── agents/                 #   doc-keeper
 │   ├── commands/               #   /bootstrap
@@ -71,7 +71,7 @@ chmod +x setup.sh
 | `./setup.sh --dry-run` | Print actions, change nothing |
 | `./setup.sh --unlink` | Remove the symlinks it created |
 
-## Rules (13)
+## Rules (14)
 Always-on guidance, one per file, indexed by the thin `home/CLAUDE.md` router
 (the router is the source of truth):
 
@@ -90,6 +90,7 @@ Always-on guidance, one per file, indexed by the thin `home/CLAUDE.md` router
 | `superpowers` | when to engage the Superpowers pipeline (deliberate) |
 | `claude-mem` | persistent memory as a recall aid; the memory hierarchy |
 | `graphify` | build/refresh the codebase knowledge graph (aggressive) |
+| `premium-design` | default to premium UI craft; use UI/UX Pro Max; match each project |
 
 ## Integrated skills
 | Tool | What it does | Source | Rule |
@@ -97,6 +98,7 @@ Always-on guidance, one per file, indexed by the thin `home/CLAUDE.md` router
 | **Superpowers** | disciplined engineering pipeline (brainstorm→plan→TDD→review) | `obra/superpowers-marketplace` | `superpowers.md` |
 | **claude-mem** | persistent cross-session memory (local worker + vector store) | `thedotmack/claude-mem` | `claude-mem.md` |
 | **Graphify** | local codebase knowledge graph (`/graphify`, 36 langs) | `graphifyy` (uv tool) | `graphify.md` |
+| **UI/UX Pro Max** | design-intelligence DB (styles, palettes, fonts, motion, UX) | `nextlevelbuilder/ui-ux-pro-max-skill` | `premium-design.md` |
 
 ## Changing what's installed
 - **Plugins / marketplaces** → edit `config/plugins.txt` / `config/marketplaces.txt`

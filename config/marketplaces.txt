@@ -10,6 +10,7 @@
 # --- active ---
 obra/superpowers-marketplace
 thedotmack/claude-mem
+nextlevelbuilder/ui-ux-pro-max-skill
 
 # --- seeds (fill exact URLs, then uncomment) ---
 # claude-plugins-official
