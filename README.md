@@ -21,7 +21,7 @@ ClaudeCode/
 ├── home/                       # MY authored config → SYMLINKED into ~/.claude/
 │   ├── CLAUDE.md               #   thin ROUTER (indexes the rules)
 │   ├── settings.json           #   theme + governance hooks
-│   ├── rules/                  #   12 always-on rules — see the router for the index
+│   ├── rules/                  #   13 always-on rules — see the router for the index
 │   ├── skills/                 #   explain-code · debug-helper · test-writer · graphify
 │   ├── agents/                 #   doc-keeper
 │   ├── commands/               #   /bootstrap
@@ -71,7 +71,7 @@ chmod +x setup.sh
 | `./setup.sh --dry-run` | Print actions, change nothing |
 | `./setup.sh --unlink` | Remove the symlinks it created |
 
-## Rules (12)
+## Rules (13)
 Always-on guidance, one per file, indexed by the thin `home/CLAUDE.md` router
 (the router is the source of truth):
 
@@ -84,6 +84,7 @@ Always-on guidance, one per file, indexed by the thin `home/CLAUDE.md` router
 | `project-onboarding` | new vs existing project intake |
 | `tooling` | prefer installed skills/plugins/MCPs over hand-rolling |
 | `spec-first` | clarify → spec → approve → execute for substantial work |
+| `verification` | "done" = verified: verify→fix loop, headless + browser testing, honest reporting |
 | `repo-hygiene` | `.claude/` is local AI workspace, auto-gitignored; only README + code shared |
 | `secrets` | creds/keys in gitignored `.env`; env-reference, never paste to chat |
 | `superpowers` | when to engage the Superpowers pipeline (deliberate) |

@@ -13,6 +13,7 @@ Loaded every session. One rule per file.
 - `project-onboarding.md`— bringing a new OR existing project to the doc standard
 - `tooling.md`           — prefer installed skills/plugins/MCPs over hand-rolling
 - `spec-first.md`        — for substantial work: clarify → spec → approve → execute
+- `verification.md`      — "done" = verified: verify→fix loop, headless + browser, honest reporting
 - `repo-hygiene.md`      — `.claude/` is local AI workspace; never pushed (only README + code)
 - `secrets.md`           — creds/keys in gitignored `.env`; env-reference, never paste to chat
 - `superpowers.md`       — when to engage the Superpowers pipeline (deliberate, not always-on)

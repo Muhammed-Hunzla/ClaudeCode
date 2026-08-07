@@ -28,3 +28,5 @@ Baseline standards for any code written or changed.
 - It builds, tests pass, linter is clean — and you have *run* them, not assumed.
 - If a step was skipped or a test failed, say so plainly. Never report success you
   didn't verify.
+- Full discipline — the verify→fix loop, headless + browser testing, and honest
+  reporting — lives in `verification.md`. "Done" means verified, not written.

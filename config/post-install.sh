@@ -21,3 +21,13 @@ if command -v uv >/dev/null 2>&1; then
 else
   echo "[post-install] graphify: uv not found — skipping CLI install"
 fi
+
+# --- Playwright MCP: browser verification for the verification.md rule --------
+if command -v claude >/dev/null 2>&1; then
+  if ! claude mcp list 2>/dev/null | grep -qi '^playwright'; then
+    echo "[post-install] registering Playwright MCP (user scope)"
+    claude mcp add --scope user playwright -- npx -y @playwright/mcp@latest 2>&1 | tail -1 || echo "[post-install] playwright MCP add failed (non-fatal)"
+  fi
+  echo "[post-install] installing Playwright browser (chromium)"
+  npx --yes playwright install chromium 2>&1 | tail -2 || echo "[post-install] browser install had issues (non-fatal)"
+fi
