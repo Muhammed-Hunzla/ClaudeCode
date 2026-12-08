@@ -1,24 +1,23 @@
-# Repo Hygiene — `.claude/` stays local
+# Repository hygiene
 
-`.claude/` is the **local AI workspace** for a project: Claude config, project-
-specific skills/agents/commands, specs, and all the docs created for AI
-understanding (AGENTS.md, CHANGELOG, DECISIONS, ROADMAP, KNOWN_ISSUES, the project
-router). It is **for you and your AI — never pushed to the repo.**
+Keep generated local AI evidence, machine-specific configuration, caches,
+transcripts, databases, and personal memory out of Git. Project archives and
+context maps live under ignored `.project-memory/`; generated Understand Anything
+code graphs under `.ua/` (or legacy `.understand-anything/`) stay local by default.
 
-## The rule
-- **Only project files + `README.md` are committed and shared.** The README is the
-  single shared doc at the repo root.
-- **`.claude/` is always gitignored.** Every git project's `.gitignore` must exclude
-  `.claude/`. The `gitignore-guard.sh` SessionStart hook adds it automatically if
-  missing (it also guards secret files — see `secrets.md`), so this is enforced
-  without thinking about it.
-- Never `git add` anything under `.claude/`. If you catch `.claude/` staged, unstage
-  it and make sure it's in `.gitignore`.
+`.claude/`, `.codex/`, `.agents/`, and project AGENTS.md can contain intentionally
+shared team configuration. Never automatically ignore those entire directories,
+remove tracked files, relocate existing documentation, or unstage an authorized
+team configuration change. Preserve repository conventions and deliberate user
+choices, including an existing blanket ignore if the user added one.
 
-## Implications
-- On a fresh clone, `.claude/` won't exist — that's expected. Run `/bootstrap` to
-  regenerate the local docs/router from the code (see `project-onboarding.md`).
-- The deep, structured knowledge (the six docs) is **local context that makes the AI
-  effective on this project**; the README is what the outside world reads.
-- Keep the README genuinely useful — since it's the *only* shared doc, it must stand
-  on its own for a human landing on the repo.
+The SessionStart guard adds precise default ignores for generated local settings,
+standard locally bootstrapped governance docs, graph data, and credential files.
+It skips already tracked local-document candidates. Bootstrap creates only
+missing files and preserves existing authoritative documents. Sharing a generated
+document later is a deliberate repository decision; update its ignore policy as
+part of that authorized change.
+
+Before any requested commit, inspect staged files and exclude personal state,
+real credentials, archives, and machine paths. Keep safe `.env.example`
+placeholders trackable. Gitignore does not remove files that are already tracked.

@@ -16,13 +16,13 @@ ClaudeCode/
 │   ├── marketplaces.txt        #   plugin marketplaces (one per line)
 │   ├── plugins.txt             #   plugins (one per line)
 │   ├── mcp.example.json        #   template → copy to mcp.json (gitignored — keys)
-│   └── post-install.sh         #   finishing steps (claude-mem worker, graphify CLI)
+│   └── post-install.sh         #   finishing steps (claude-mem worker, browser tools)
 │
 ├── home/                       # MY authored config → SYMLINKED into ~/.claude/
 │   ├── CLAUDE.md               #   thin ROUTER (indexes the rules)
 │   ├── settings.json           #   theme + governance hooks
 │   ├── rules/                  #   15 always-on rules — see the router for the index
-│   ├── skills/                 #   explain-code · debug-helper · test-writer · graphify
+│   ├── skills/                 #   explain-code · debug-helper · test-writer
 │   ├── agents/                 #   doc-keeper
 │   ├── commands/               #   /bootstrap
 │   └── hooks/                  #   gitignore-guard · doc-check · doc-staleness
@@ -66,10 +66,10 @@ chmod +x setup.sh
 ## Commands
 | Command | Does |
 |---|---|
-| `./setup.sh` | Full install + link config |
-| `./setup.sh --check` | Prerequisites only |
+| `./setup.sh` | Install local runtime and configure both clients |
+| `./setup.sh --check` | Read-only selected-client/runtime/collision diagnostics |
 | `./setup.sh --dry-run` | Print actions, change nothing |
-| `./setup.sh --unlink` | Remove the symlinks it created |
+| `./setup.sh --unlink` | Remove owned shared-environment bindings; preserve archives |
 
 ## Rules (15)
 Always-on guidance, one per file, indexed by the thin `home/CLAUDE.md` router
@@ -81,16 +81,16 @@ Always-on guidance, one per file, indexed by the thin `home/CLAUDE.md` router
 | `code-quality` | single source of truth, naming, security baseline |
 | `reusability` | build once / use everywhere; Rule of Three; wrong-abstraction guardrail |
 | `git-workflow` | branching, commit format, PR conventions |
-| `documentation` | the six-doc project standard (clean-root, `.claude/`) |
+| `documentation` | shared governance docs; preserve existing layouts |
 | `project-onboarding` | new vs existing project intake |
 | `tooling` | prefer installed skills/plugins/MCPs over hand-rolling |
-| `spec-first` | clarify → spec → approve → execute for substantial work |
+| `spec-first` | clarify → spec → confidence gate → execute for substantial work |
 | `verification` | "done" = verified: verify→fix loop, headless + browser testing, honest reporting |
-| `repo-hygiene` | `.claude/` is local AI workspace, auto-gitignored; only README + code shared |
+| `repo-hygiene` | precise local-state ignores; preserve intentionally shared team configuration |
 | `secrets` | creds/keys in gitignored `.env`; env-reference, never paste to chat |
 | `superpowers` | when to engage the Superpowers pipeline (deliberate) |
 | `claude-mem` | persistent memory as a recall aid; the memory hierarchy |
-| `graphify` | build/refresh the codebase knowledge graph (aggressive) |
+| `understand-anything` | build/refresh the codebase knowledge graph (aggressive) |
 | `premium-design` | default to premium UI craft; use UI/UX Pro Max; match each project |
 
 ## Integrated skills
@@ -98,8 +98,30 @@ Always-on guidance, one per file, indexed by the thin `home/CLAUDE.md` router
 |---|---|---|---|
 | **Superpowers** | disciplined engineering pipeline (brainstorm→plan→TDD→review) | `obra/superpowers-marketplace` | `superpowers.md` |
 | **claude-mem** | persistent cross-session memory (local worker + vector store) | `thedotmack/claude-mem` | `claude-mem.md` |
-| **Graphify** | local codebase knowledge graph (`/graphify`, 36 langs) | `graphifyy` (uv tool) | `graphify.md` |
+| **Understand Anything** | codebase knowledge graph, chat, explanations, and dashboard (`/understand`) | `Egonex-AI/Understand-Anything` (plugin) | `understand-anything.md` |
 | **UI/UX Pro Max** | design-intelligence DB (styles, palettes, fonts, motion, UX) | `nextlevelbuilder/ui-ux-pro-max-skill` | `premium-design.md` |
+
+## Understand Anything
+
+Installed by `setup.sh` through the marketplace/plugin lists. Requires Node.js >= 22
+and pnpm >= 10 for the analysis tooling; the upstream skill builds its core on first use.
+Use `/understand` to build or incrementally refresh the graph, `/understand-chat`
+to ask questions, `/understand-explain` for a focused explanation, and
+`/understand-dashboard` to explore visually. Analysis uses the host's configured
+AI model; it is not a zero-token local-only operation.
+
+Generated `.ua/` data (or legacy `.understand-anything/`) stays local and ignored.
+The authoritative usage policy is `home/rules/understand-anything.md`.
+
+For Codex on another machine, use the upstream installer separately:
+
+```bash
+git clone https://github.com/Egonex-AI/Understand-Anything.git ~/.understand-anything/repo
+bash ~/.understand-anything/repo/install.sh codex
+```
+
+Codex invokes these skills with `$understand`, `$understand-chat`, and
+`$understand-explain`. Restart the client if new skills are not visible.
 
 ## Changing what's installed
 - **Plugins / marketplaces** → edit `config/plugins.txt` / `config/marketplaces.txt`
@@ -108,31 +130,91 @@ Always-on guidance, one per file, indexed by the thin `home/CLAUDE.md` router
 - **Rules / skills / agents / commands / hooks** → edit files under `home/`
   (already live via symlink; just commit)
 
-## Per-project docs (clean-root layout)
-Inside any project, run `/bootstrap` to scaffold the governance docs from
-`templates/` and populate them from the real code. The project root stays clean —
-**only `README.md` at root; everything else under `.claude/`**, which Claude Code
-auto-loads:
+## Shared per-project documentation
+Use the bootstrap skill (`/bootstrap` in Claude Code) to create missing governance
+documents and populate them from real code. New projects default to root `AGENTS.md`
+and `docs/`, shared by Claude Code and Codex:
 
 ```
 your-project/
-├── README.md                    ← the only doc at root
-└── .claude/
-    ├── CLAUDE.md                 ← project router (auto-loaded, @imports AGENTS.md)
-    ├── AGENTS.md                 ← agent build/test/conventions guide
-    ├── CHANGELOG.md
-    ├── docs/{DECISIONS,ROADMAP,KNOWN_ISSUES}.md
-    └── skills/ agents/ commands/ settings.json   ← project-specific, if any
+├── README.md
+├── AGENTS.md
+├── CHANGELOG.md
+├── docs/{DECISIONS,ROADMAP,KNOWN_ISSUES}.md
+└── .claude/CLAUDE.md   # optional thin pointer to the shared files
 ```
 
-`/bootstrap` detects whether the project is **new** (author docs from a short chat)
-or **existing** (reconstruct docs from the code + git history), and never
-overwrites a file that already exists.
+Existing projects keep their established authoritative locations. Bootstrap never
+overwrites or duplicates existing documents. See `home/rules/documentation.md` and
+`home/commands/bootstrap.md` for the canonical policy and template mapping.
 
-**`.claude/` is local, never pushed.** It's your AI workspace (config, skills, specs,
-and all the docs above). The `gitignore-guard` hook auto-adds `.claude/` to each
-project's `.gitignore`, so **only `README.md` + your project code get committed** —
-the README is the single shared doc. (See the `repo-hygiene` rule.)
+Generated archives, caches, and machine-local settings stay ignored. The
+SessionStart guard uses precise local-artifact entries and preserves existing
+user ignore choices. `.claude/` can contain intentionally shared team rules or
+configuration; it is never newly blanket-ignored automatically. Existing
+repository documentation stays authoritative and bootstrap never overwrites it.
 
 ## License
 Personal environment setup. Fork and customize.
+
+## Shared Claude Code and Codex environment
+
+`./setup.sh` now prepares both clients by default. Use `--client claude-code` or
+`--client codex` to select one, `--check` for diagnostics, `--dry-run` for a
+side-effect-free preview, and `--unlink` to remove only owned bindings. The
+installer installs the local project-context package with uv and Python 3.13
+before activating hooks; its stable checkout must remain available. The runtime
+command defaults to `~/.local/bin/project-context`. Test profiles can use
+`--profile-root /absolute/temp/profile --runtime-command /absolute/test/binary`.
+
+Shared policy remains in `home/rules/`. Codex receives a managed instruction
+section with canonical absolute paths and discoverable skill links. Existing
+personal instructions, unrelated hooks/settings, and project archives are
+preserved. Unrelated or unreviewed existing skill directories remain collision blockers.
+The three reviewed authored Codex skills may migrate only when their content
+hash matches the reviewed version or canonical source; their full directories
+receive timestamp backups and uninstall restores them. Existing
+configuration receives a `.pre-project-context` backup before its first change.
+Claude bootstrap now links the repository templates; Codex bootstrap and
+read-only doc-keeper workflows reference the same canonical instructions.
+
+Lifecycle bindings cover SessionStart, UserPromptSubmit, PostToolUse, and Stop.
+Codex hook configuration still requires the supported client's review/trust
+flow. The installer never writes trusted hashes or bypasses hook approval.
+Generated configuration alone is not proof of automatic prompt coverage.
+
+`config/environment-capabilities.json` records each authored rule, skill,
+command, agent, hook, external capability, and template with per-client bindings
+and known limitations. Capability bindings include a portable UI/UX Pro Max wrapper over its original
+search engine, native/fallback upstream skill discovery for Superpowers and
+Understand Anything, and shared worktree-aware governance hooks. Default setup
+can install missing upstream source capabilities and build the Understand
+Anything core; existing native plugin installations are preserved. Runtime
+behavior and native trust still require acceptance before claiming full parity.
+Claude-Mem remains installed with preserved data, and is disabled locally only
+for enrolled projects to avoid overlapping capture/cloud processing. Keep only selected MCP servers
+enabled; configuration does not automatically activate every discovered server.
+
+Legacy Claude CLI/marketplace/plugin/MCP/service installation remains available
+explicitly as `./setup.sh --external-tools` (with legacy `--check`, `--dry-run`,
+or `--unlink` after that switch). It can download tools and start services;
+review the preview first. This stage is separate from shared configuration and
+must not be used to claim verified Codex parity.
+
+The shared project-context MCP stdio server is registered for both clients;
+its installation includes the `mcp` optional dependency. Select additional
+browser/research tools with repeated `--mcp playwright`, `--mcp firecrawl`,
+`--mcp chrome-devtools`, or `--mcp browsermcp` options. Existing registrations
+are preserved and are never silently replaced. No extra browser server is
+enabled by default. BrowserMCP still requires its Chrome extension connection.
+
+Enrolled projects use a precise machine-local Claude settings override to stop
+overlapping Claude-Mem hooks, preserving all unrelated settings and the existing
+plugin database. The local override may require restarting an already running
+Claude session; it does not disable the plugin in other projects.
+
+### Project context operations
+
+See [the operations guide](docs/PROJECT_CONTEXT.md) for local history import,
+retrieval, the separate context graph, backup/restore and verification commands.
+The storage and client boundary is recorded in [ADR 0001](docs/decisions/0001-project-owned-context.md).

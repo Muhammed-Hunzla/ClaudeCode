@@ -19,6 +19,13 @@
 #
 set -euo pipefail
 
+# Dual-client configuration is the default. Legacy external installers are kept
+# intact behind an explicit switch; they may download tools/start services.
+if [[ "${1:-}" != "--external-tools" ]]; then
+  exec python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/install-environment.py" --install-runtime --install-capabilities "$@"
+fi
+shift
+
 # --- paths -------------------------------------------------------------------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="$SCRIPT_DIR/config"
@@ -27,7 +34,7 @@ CLAUDE_HOME="${CLAUDE_HOME:-$HOME/.claude}"
 BACKUP_DIR="$CLAUDE_HOME/backups/pre-setup-$$"
 
 # Items under home/ to symlink into ~/.claude/ (dirs and files).
-LINK_ITEMS=(CLAUDE.md settings.json rules skills agents commands hooks)
+LINK_ITEMS=(CLAUDE.md settings.json rules skills agents commands hooks templates)
 
 # --- flags -------------------------------------------------------------------
 DRY_RUN=false; CHECK_ONLY=false; UNLINK=false
@@ -114,6 +121,7 @@ link_config() {
   run mkdir -p "$CLAUDE_HOME"
   for item in "${LINK_ITEMS[@]}"; do
     local src="$HOME_DIR/$item" dest="$CLAUDE_HOME/$item"
+    [[ "$item" == templates ]] && src="$SCRIPT_DIR/templates"
     [[ -e "$src" ]] || { warn "home/$item not found — skip"; continue; }
     if [[ -L "$dest" && "$(readlink "$dest")" == "$src" ]]; then
       ok "$item already linked"; continue
@@ -132,7 +140,9 @@ unlink_config() {
   info "Removing symlinks created by this script"
   for item in "${LINK_ITEMS[@]}"; do
     local dest="$CLAUDE_HOME/$item"
-    if [[ -L "$dest" && "$(readlink "$dest")" == "$HOME_DIR/$item" ]]; then
+    local src="$HOME_DIR/$item"
+    [[ "$item" == templates ]] && src="$SCRIPT_DIR/templates"
+    if [[ -L "$dest" && "$(readlink "$dest")" == "$src" ]]; then
       run rm "$dest"; ok "unlinked $item"
     fi
   done

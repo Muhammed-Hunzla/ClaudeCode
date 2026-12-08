@@ -1,55 +1,85 @@
 # Reusability — build once, use everywhere
 
-The working mindset: every component, module, and value has **one home** and is
-**imported** everywhere it's needed — never copy-pasted, never rebuilt. One place to
-fix a bug, one place to change behavior. This is the single source of truth applied
-to code. But reuse the **right** thing at the **right** time — premature reuse is
-worse than duplication.
+This is the canonical modular-development policy for Claude Code and Codex.
+It applies to UI, backend code, scripts, services, and other development.
+Perform both checks below without waiting for the user to request a reuse review.
 
-## Before building anything
-1. **Search first.** Is there already a component/module/util/hook that does this
-   (in this project, or an installed skill/library)? Reuse or extend it — don't
-   recreate. (See `tooling.md`.)
-2. If it doesn't exist and you'll clearly need it in one place, build it **local
-   and simple** first. Don't abstract for reuse you can't yet see.
+## Before implementation — required reuse check
+1. Search existing components, modules, utilities, hooks, configuration and installed
+   libraries for the responsibility being changed. Reuse or extend an existing home.
+2. Identify the locations needing the same structure or behavior. For substantial
+   work, name the shared units and their consumers in the plan; for small edits,
+   perform a brief check without adding specification ceremony.
+3. Decide what is common and what genuinely varies before writing code. Supply
+   differences through data, props, configuration, composition or explicit variants.
+4. Before the first implementation edit, record a short reuse map with
+   `project-context reuse-preflight` (the native guard supplies current project,
+   client and session arguments), and summarize it in the work update or plan: common responsibility → authoritative module/component → consumers;
+   list what varies. This also applies to small multi-location changes. Do not
+   substitute a promise to review later for inspecting the existing implementation.
+   The receipt lists responsibilities, shared units, consumers, intended differences
+   and inspected source paths. It is valid only for this project/session/turn;
+   narration alone does not save it. Read-only inspection remains available.
 
-## When to extract into a shared unit — Rule of Three
-- **1st use:** write it inline where it's needed.
-- **2nd use:** duplication is allowed. Note it, but don't extract yet.
-- **3rd real use:** now extract to **one shared unit** — the true shape is clear.
+## When to share
+- With only one demonstrated use, keep the implementation simple and local.
+- When a second matching use exists or is part of the agreed task, implement the
+  common responsibility once and reuse it in both locations as part of that change.
+  Do not wait for a third use or copy an existing implementation.
+- Extract the same concept, not merely similar-looking code with different
+  responsibilities. Any intentional separate implementation needs a concrete reason
+  in the plan or completion report; hypothetical future divergence is not enough.
+- This policy replaces the former three-use threshold. Avoid speculative abstractions
+  for hypothetical consumers, but do not use that caution to excuse demonstrated duplication.
 
-Extract the *same concept*, not things that merely look alike today. Two lookalikes
-that will likely diverge should stay separate.
+## Extract the common pipeline, not only a leaf helper
+- Compare callers as well as helpers. Sharing a formatter while copying the same
+  row definitions, mapping, validation orchestration or markup in each caller is
+  incomplete reuse. Move the demonstrated common pipeline into one implementation;
+  keep callers responsible for their data and genuinely different presentation.
+- For dashboards, inspect headers/navigation, stat-card structure, filter controls
+  and event handling separately. Different data, titles, spacing or accent colors
+  do not by themselves justify copying their shared structure or behavior.
 
-## What makes a unit reusable
-- **One responsibility (SRP)** — does one thing well; one reason to change.
-- **Self-contained, low coupling, high cohesion** — minimal dependencies, clear
-  interface. Pass dependencies in (injection) rather than hardwiring them.
-- **Composition over duplication AND over mega-abstraction** — small focused pieces
-  combined, not one giant configurable everything-function.
+## UI and location-specific differences
+- Reuse shared components for common structure and interaction, including headers,
+  filters, stats, tables and dialogs. Shared CSS alone does not satisfy reuse when
+  markup or behavior is duplicated.
+- Pass labels, values, icons, options and callbacks through the component interface.
+- Allow location-specific design through explicit variants, composition or scoped
+  classes. Keep overrides isolated; do not copy the component or unintentionally
+  change other consumers. Use the project's component library and design tokens.
+- Keep page components focused on composition and data. Separate substantial
+  sections and business logic into focused modules.
 
-## UI reuse
-- A **component library is the single source of truth** for UI. Build the navbar,
-  button, card, modal **once**; import them everywhere.
-- Layer components (atoms → molecules → organisms). Keep atoms style-token-driven.
-- **Design tokens** for colors, spacing, typography — never hardcode the same hex,
-  size, or spacing value twice. Change the token, every component updates.
+## Non-UI reuse and boundaries
+- Keep shared logic, API clients, validation, schemas and configuration in one
+  authoritative module and import it wherever the same responsibility is needed.
+- Prefer one responsibility, clear interfaces and composition. Do not create a
+  giant shared module with unrelated caller-specific branches. Separate genuinely
+  different responsibilities while retaining their demonstrated common core.
 
-## Logic reuse
-- Shared **modules/services/utilities** in a clear location (e.g. `lib/`, `services/`,
-  `utils/`). Every constant, config value, and behavior lives in **one file**,
-  imported by callers.
-- A data-access/API client is written once and reused, not re-implemented per screen.
+## Before completion — required reuse check
+1. After the last implementation edit, use a read/search/diff tool to inspect the
+   actual final shared code AND every affected consumer. A planned review, a test
+   run, `git status`, or a recollection of your edits does not satisfy this step.
+   Include untracked new files explicitly; an empty git diff cannot review them.
+   Inspect the changed code and its consumers for duplicated structure, behavior,
+   configuration and styling. Resolve unnecessary duplication introduced or touched
+   by the task; do not expand into an unrelated repository-wide refactor.
+2. Confirm consumers import the shared implementation and that location-specific
+   differences remain isolated. Identify all consumers of changed shared units.
+3. Run appropriate checks covering those consumers and supported variants. Report
+   any unverified locations honestly; do not label the reuse review passed with
+   unresolved duplication or unverified affected behavior.
+4. Include a concise **Reuse review** in the completion report: shared responsibility
+   and implementation path; all consumer paths; final inspection performed; tests
+   and style-variant checks; justified exceptions (or none). Cite real evidence,
+   not only "review passed". Do not report completion until steps 1–3 are done.
+   If inspection leads to a further code edit, repeat inspection and affected checks.
+   For changes with no reusable
+   code affected, say the check is not applicable rather than inventing reuse work.
 
-## The guardrail — the wrong abstraction (read this)
-> Duplication is cheaper than the wrong abstraction. — Sandi Metz
-
-If a "shared" unit is accreting a parameter, then a flag, then a conditional for each
-new caller, it has become the **wrong abstraction** — confusion in a costume. The fix
-is *backwards*: re-inline it into the callers, then reshape a cleaner unit from what
-you now understand. **A little duplication beats a rotten shared unit.**
-
-## Change safety
-Changing a shared unit changes **every** caller. So: keep its interface stable, test
-it well, and when you must change behavior for one caller, ask whether that caller
-actually needs its own unit instead of a new flag on the shared one.
+These checks are required for both clients, including when Superpowers executes
+implementation or review. Instruction compliance still requires evidence; this
+policy is not an automated guarantee that all duplication will be detected.

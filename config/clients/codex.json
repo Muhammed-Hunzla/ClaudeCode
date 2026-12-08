@@ -1,0 +1,23 @@
+{
+  "client": "codex",
+  "events": [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "Stop"
+  ],
+  "command": [
+    "project-context",
+    "hook",
+    "--client",
+    "codex"
+  ],
+  "trust": "review native Codex hook prompt; never synthesize persistent trust",
+  "coverage": "requires recorded live acceptance for each supported path",
+  "reviewed_skill_migrations": {
+    "debug-helper": "30d8581329a2ee90919a8c69018359208b10e847d11304bc46d369a1c420eb98",
+    "explain-code": "b54b6371c9b73e93b3bc96a43ee465350c1d1a39debb7147172880da86dd174b",
+    "test-writer": "1f989bd458537ee3ec2eb625fdd0bbfbe2a036af5715fe607eaa9a6c1e03ab0c"
+  }
+}

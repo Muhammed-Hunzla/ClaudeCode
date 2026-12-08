@@ -10,19 +10,13 @@
 - Conventional format: `type(scope): summary` — types: feat, fix, docs, refactor,
   test, chore.
 - Keep the summary imperative and under ~70 chars. Body explains *why*, not *what*.
-- End commit messages with the co-author line:
-
-  ```
-  Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
-  ```
+- Follow repository attribution conventions. Any AI attribution must identify the
+  active client/model truthfully; never hardcode another assistant's identity.
 
 ## Pull requests
 - Use `gh` for PRs, issues, and GitHub API calls.
-- PR body: what changed, why, how it was tested. End with:
-
-  ```
-  🤖 Generated with [Claude Code](https://claude.com/claude-code)
-  ```
+- PR body: what changed, why, and how it was tested. Follow the repository template.
+  Include assistant attribution only when required or requested, and make it truthful.
 
 ## Irreversible / outward-facing actions
 - Force-push, history rewrite, deleting remote branches, publishing: confirm with

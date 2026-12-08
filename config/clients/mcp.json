@@ -1,0 +1,38 @@
+{
+  "servers": {
+    "playwright": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@playwright/mcp@latest"
+      ]
+    },
+    "firecrawl": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "firecrawl-mcp"
+      ]
+    },
+    "chrome-devtools": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "chrome-devtools-mcp@latest"
+      ]
+    },
+    "browsermcp": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@browsermcp/mcp@latest"
+      ]
+    }
+  },
+  "selection_policy": "Only project-context is enabled by default. Explicit --mcp selects additional capabilities; preserve existing registrations and keep the enabled set small. BrowserMCP requires its connected Chrome extension.",
+  "upstream_sources": {
+    "superpowers": "https://github.com/obra/superpowers.git",
+    "understand-anything": "https://github.com/Egonex-AI/Understand-Anything.git",
+    "ui-ux-pro-max": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill.git"
+  }
+}

@@ -5,7 +5,7 @@ that enforces a disciplined engineering pipeline:
 `brainstorm → plan → TDD → subagent implementation → code review → finish`, often
 using ephemeral subagents and git worktrees. Its skills auto-trigger by context.
 
-**Policy: deliberate — not always-on.** Match the ceremony to the task.
+**Policy: required for all substantial work.** Claude Code and Codex must use the applicable Superpowers skills. Skip the full pipeline for small edits and simple questions.
 
 **Superpowers is an executor, not a process.** It runs the phases defined in
 `workflow.md` (the one process) — it is *not* a second pipeline. When you engage it,
@@ -23,7 +23,8 @@ Lean into its skills here: `brainstorming` before design, `writing-plans` /
 `executing-plans`, `test-driven-development`, `systematic-debugging`.
 
 ## Skip Superpowers for
-- Trivial edits, one-file fixes, typos, config tweaks, quick questions.
+- Small, low-risk edits, typos, simple configuration tweaks, and quick questions.
+- Scope and risk determine whether work is substantial; a complex one-file fix still requires Superpowers.
 - Do **not** spin up subagents or git worktrees for small changes — it wastes
   tokens and time. Just make the change.
 
@@ -37,4 +38,4 @@ Lean into its skills here: `brainstorming` before design, `writing-plans` /
 
 ## Cost awareness
 The subagent fan-out is powerful but expensive. Engage it on purpose, not reflexively.
-State briefly why you're invoking (or skipping) Superpowers on a given task.
+State briefly which Superpowers skills apply. Skip them only for small edits and simple questions.

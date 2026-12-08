@@ -1,0 +1,18 @@
+{
+  "client": "claude-code",
+  "events": [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "Stop"
+  ],
+  "command": [
+    "project-context",
+    "hook",
+    "--client",
+    "claude-code"
+  ],
+  "trust": "native client lifecycle configuration",
+  "coverage": "requires recorded live acceptance for each supported path"
+}

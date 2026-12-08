@@ -3,27 +3,32 @@
 Every project keeps living documents so any human or AI can understand it fast.
 Each answers one question and owns that answer — no duplication.
 
-**Clean-root layout:** only `README.md` sits at the project root; everything else
-lives under `.claude/`, which Claude Code auto-loads. `.claude/CLAUDE.md` is a thin
-project router that `@import`s AGENTS.md and links the rest.
+**Default shared layout:** `README.md`, `AGENTS.md` and `CHANGELOG.md` at the
+project root; decisions, roadmap and known issues under `docs/`. Both clients use
+these authoritative files. `.claude/CLAUDE.md` is only a thin pointer to them;
+Codex discovers the root `AGENTS.md` directly. Keep client-specific settings in
+their client directories. Preserve established layouts in existing repositories.
 
-**Shared vs local:** `.claude/` is **gitignored — local AI workspace, never pushed**
-(see `repo-hygiene.md`). So the **README is the only shared doc**; the deep six-doc
-context under `.claude/` exists to make the AI effective on this project, for you —
-not for the repo. Keep the README strong enough to stand alone for a human.
+**Shared vs local:** preserve the repository's established authoritative docs.
+New locally bootstrapped governance files default to precise ignore entries;
+`.claude/` may also contain intentionally shared team configuration and is never
+blanket-ignored automatically. The README remains the human front door; deliberate
+team documentation can remain shared in its existing location. See
+`repo-hygiene.md` for generated-state and staged-file policy.
 
 | File | Answers | Format |
 |---|---|---|
 | `README.md` (root) | What is this? How do I run it? | human front door |
 | `.claude/CLAUDE.md` | (router) auto-loaded context, points to the rest | thin index |
-| `.claude/AGENTS.md` | How does an AI build/test/change it? | agent guide (open standard) |
-| `.claude/CHANGELOG.md` | What changed, when? | [Keep a Changelog](https://keepachangelog.com) |
-| `.claude/docs/DECISIONS.md` | Why is it built this way? | ADRs — one decision each (Context/Decision/Consequences) |
-| `.claude/docs/ROADMAP.md` | What's planned / in progress / pending? | status lists |
-| `.claude/docs/KNOWN_ISSUES.md` | What's broken or limited? | bugs, limitations, tech debt |
+| `AGENTS.md` | How does an AI build/test/change it? | agent guide (open standard) |
+| `CHANGELOG.md` | What changed, when? | [Keep a Changelog](https://keepachangelog.com) |
+| `docs/DECISIONS.md` | Why is it built this way? | ADRs — one decision each (Context/Decision/Consequences) |
+| `docs/ROADMAP.md` | What's planned / in progress / pending? | status lists |
+| `docs/KNOWN_ISSUES.md` | What's broken or limited? | bugs, limitations, tech debt |
 
-Project-specific skills/agents/commands, if any, also live under `.claude/`
-(`.claude/skills/`, `.claude/agents/`, `.claude/commands/`) — never scattered at root.
+Use `.agents/skills/` for shared project skills when supported; keep client-specific
+commands, agents and settings in the appropriate client directory. Do not duplicate
+a shared rule to accommodate a second client.
 
 ## Rules
 - **Living, not aspirational.** These describe current reality and are updated as

@@ -1,38 +1,55 @@
-# Claude-mem
+# Claude-Mem coexistence
 
-[claude-mem](https://github.com/thedotmack/claude-mem) is an installed persistent-
-memory plugin. It automatically captures session activity, compresses it with AI
-into a local SQLite + vector store, and re-injects relevant context at SessionStart.
-It runs a local worker service and captures everything locally.
+Claude-Mem is an existing native Claude Code plugin. Preserve its installation
+and historical `~/.claude-mem` data. Its compressed summaries are recall aids,
+never authoritative evidence or a replacement for code, tests, configuration,
+and deliberate project documentation.
 
-**Role: recall aid — NOT the source of truth.**
+## Enrolled projects
 
-## The memory hierarchy (keep each in its lane)
-1. **Local project docs** — `.claude/docs/{DECISIONS,ROADMAP,KNOWN_ISSUES}.md`,
-   `.claude/CHANGELOG.md` (gitignored, local — see `repo-hygiene.md`), plus the
-   shared `README.md`. The authoritative, deliberate project record. **Source of
-   truth for the project.**
-2. **Curated file-memory** — `~/.claude/.../memory/`. Durable personal facts and
-   preferences that don't belong in a repo. Authoritative for the user.
-3. **claude-mem** — automatic recall of *what happened* across past sessions.
-   A convenience layer that saves re-explaining context.
+The shared project-context engine owns capture, every-prompt retrieval, and
+project-local evidence for enrolled projects in both clients. Disable overlapping
+Claude-Mem plugin hooks **only in the enrolled project's local settings**:
+`.claude/settings.local.json` sets
+`enabledPlugins["claude-mem@thedotmack"]` to `false`. Keep unrelated settings and
+plugins unchanged. Native local settings override project and user settings.
+An already running Claude session may require a restart or supported plugin
+reload before previously loaded hooks stop; report that limitation.
 
-## Rules
-- **Write authoritative things down.** Decisions that must persist go into an ADR
-  (`DECISIONS.md`) or a curated memory — not left to live only in claude-mem's DB.
-  claude-mem is recall, not record.
-- **Trust, but verify.** claude-mem injects a compressed summary of prior work; if
-  it conflicts with the local project docs or the actual code, the docs and code win.
-- **Don't duplicate effort.** If claude-mem already surfaced relevant prior context,
-  don't re-derive it — but still confirm it against current reality before acting.
-- **It complements, never replaces, the doc discipline** in `documentation.md`.
+Use `project_context.client_config.configure_enrolled_project` for this merge;
+it validates enrollment, ignores the exact local settings/backup paths before
+writing, preserves prior content, and never deletes plugin data. Do not disable
+the plugin globally, migrate its database automatically, or run two independent
+capture/summary/injection pipelines over the same enrolled activity. Import
+historical plugin data only through an explicit, tested source selection.
 
-## Operational notes
-- Its 5 lifecycle hooks coexist with our 2 governance hooks (hook arrays are additive).
-- Background service + local capture were accepted deliberately; nothing leaves the
-  machine (stored in `~/.claude-mem`). Compression uses the agent-sdk (minor token cost).
-- **Worker must be running** to capture: `npx claude-mem start` (UI at
-  http://127.0.0.1:37701). Memory injection begins on the *second* session in a
-  project. Fresh installs handle this via `config/post-install.sh`.
-- Native Claude Code memory stays **enabled** alongside it — they coexist by design.
-- Optional: `/learn-codebase` front-loads a whole repo into memory (~5 min).
+## Non-enrolled projects
+
+The user's existing native integration can remain active. Verify worker health
+before relying on its coverage; a registered plugin does not prove capture is
+working. Do not automatically start indexing or expand its capture scope as an
+incidental prerequisite to unrelated work. Native Claude memory remains a
+separate client capability; do not claim its behavior is equivalent to the
+shared project store.
+
+## Privacy, authority, and cost
+
+A local worker/database does not imply all processing stays on the machine.
+Claude-Mem can use the agent SDK/model for compression, which may send content
+to a configured cloud provider and consume tokens. Inspect the installed
+version's actual configuration before making data-flow or retention claims.
+The optional standalone-provider processor remains off. The approved active-assistant
+extraction workflow is defined in `project-context.md`; it uses the current Claude
+Code or Codex model for bounded batches, not an archive-wide background provider.
+
+Authoritative decisions belong in the project's established documentation.
+Curated personal memory is a recall aid; generated summaries and graphs are
+derived indexes. Verify drift-prone remembered facts against current source.
+
+`config/post-install.sh` can initialize/start the existing worker only through
+the explicit legacy `setup.sh --external-tools` stage. It is not part of default
+shared enrollment or an automatic whole-codebase indexing step.
+
+Supported local plugin settings and precedence:
+https://code.claude.com/docs/en/settings-reference#enabledplugins and
+https://code.claude.com/docs/en/plugins/install#choose-an-install-scope.

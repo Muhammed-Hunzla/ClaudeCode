@@ -5,8 +5,8 @@
 > run it as a *separate* pass on top of a Superpowers brainstorm.
 
 For substantial work, don't jump straight to code from a one-line request. First
-**elicit the full requirement, cover the edge cases, write a short spec, get one
-quick approval, then execute.** Most bad output comes from an underspecified prompt;
+**elicit the full requirement, cover the edge cases, write a short spec, apply the
+confidence-based approval rule below, then execute.** Most bad output comes from an underspecified prompt;
 this front-loads the thinking so the work is right the first time.
 
 ## When to run this — deliberate, not every prompt
@@ -21,9 +21,20 @@ this front-loads the thinking so the work is right the first time.
    already answer. Cover the checklist below.
 2. **Spec** — synthesize a short written spec (goal, requirements, acceptance
    criteria, edge cases, constraints, out-of-scope, approach/plan).
-3. **Gate (one approval)** — show the spec. Let the user approve or tweak a line.
-   This 5-second check prevents compounding a misread into a lot of wasted work.
-4. **Execute** — then implement autonomously against the approved spec.
+3. **Confidence gate** — show the spec and estimate confidence in understanding the
+   requirements and choosing a suitable approach. At **80% or higher**, proceed
+   without requesting plan approval. **Below 80%**, explain the uncertainty and ask
+   for clarification or approval before implementation. Reuse approval already given.
+4. **Execute** — implement against the spec once this gate is satisfied.
+
+Confidence is a practical estimate, not a measured probability of success. Base it
+on available project evidence, requirement clarity, dependencies, edge cases and
+verification options. State the estimate and important assumptions in the spec;
+material unresolved requirements prevent an 80% assessment. Do not inflate a score
+to avoid asking. A request to plan only or wait for review always takes precedence.
+This user-selected policy also governs Superpowers skill approval steps. It does
+not authorize commits, pushes, publishing, destructive actions, or missing access;
+those keep their separate authorization rules.
 
 ## Elicitation checklist — cover every aspect
 - **Problem/goal** — what are we actually solving? (avoid solving the wrong thing)
@@ -45,6 +56,6 @@ this front-loads the thinking so the work is right the first time.
 
 ## Fit with the rest
 - The spec is the **source of truth** for the task; for large work it can seed
-  `.claude/docs/DECISIONS.md` (an ADR) or `ROADMAP.md`. (See `documentation.md`.)
+  `docs/DECISIONS.md` (an ADR) or `ROADMAP.md`. (See `documentation.md`.)
 - Understand the existing code first (`project-onboarding.md`) before speccing changes.
 - Keep questions batched and finite — elicitation should sharpen the work, not stall it.

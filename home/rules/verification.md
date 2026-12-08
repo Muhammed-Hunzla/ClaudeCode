@@ -26,6 +26,13 @@ Do not stop at "it compiles."
 Verify against **every acceptance criterion + the edge cases** (`spec-first`), not
 just the happy path.
 
+## Modular-development completion gate
+Follow the pre-completion reuse check in `reusability.md` before reporting done.
+The gate requires actual source inspection after the last edit, including new
+untracked files; tests or git status alone are insufficient.
+Include shared units, affected consumers, verification evidence and justified
+exceptions in the completion report. Passing a build alone does not prove reuse.
+
 ## When a problem is found
 If any check fails, or you find an **error, an issue, or missing functionality**:
 - **Fix it / build it, then re-run the loop.** Keep going until green.
