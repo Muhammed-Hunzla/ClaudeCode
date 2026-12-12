@@ -15,32 +15,39 @@ Look at the directory. Decide:
 State which one you detected before proceeding.
 
 ## Step 2 — Scaffold (both flows, additive only)
-Keep the project root clean: **only `README.md` at root; everything else in
-`.claude/`.** Copy from `~/.claude/templates/`, creating a file **only if it
-doesn't exist**:
-- root: `README.md`  (from `templates/README.md`)
-- `.claude/`: `CLAUDE.md` (router), `AGENTS.md`, `CHANGELOG.md`  (from `templates/claude/`)
-- `.claude/docs/`: `DECISIONS.md`, `ROADMAP.md`, `KNOWN_ISSUES.md`  (from `templates/claude/docs/`)
+Use shared root `AGENTS.md` and `docs/` for a new project. For an existing
+project, first locate the authoritative equivalents, including legacy `.claude/`
+files; preserve them and do not create duplicates. Templates remain in the canonical
+repository `templates/` directory (resolve the bootstrap skill symlink first).
+The template source directory name does not determine the destination:
 
-Never overwrite a file that's already there. Any project-specific skills/agents/
-commands you create also go under `.claude/`, not at root.
+- `templates/README.md` → `README.md`
+- `templates/claude/AGENTS.md` → `AGENTS.md`
+- `templates/claude/CHANGELOG.md` → `CHANGELOG.md`
+- `templates/claude/docs/{DECISIONS,ROADMAP,KNOWN_ISSUES}.md` → corresponding `docs/` files
+- `templates/claude/CLAUDE.md` → optional `.claude/CLAUDE.md` thin router
+
+Create only missing files. Adapt the router links to existing locations. Codex
+reads root AGENTS.md directly and needs no duplicate guide. For newly generated
+local-only governance files, add precise ignore entries before writing; preserve
+tracked/team documents and never blanket-ignore `docs/` or client directories.
 
 ## Step 3a — If NEW  (decide → document → build)
 1. Ask 2–3 questions: purpose, stack, audience, near-term goals.
-2. Write **ADR-001** = the initial stack/architecture choice (`.claude/docs/DECISIONS.md`).
-3. Fill README (root) + `.claude/AGENTS.md` with the intended run/build/test commands.
-4. `.claude/docs/ROADMAP.md` = the plan; leave CHANGELOG + KNOWN_ISSUES minimal.
+2. Write **ADR-001** = the initial stack/architecture choice (`docs/DECISIONS.md`).
+3. Fill README (root) + `AGENTS.md` with the intended run/build/test commands.
+4. `docs/ROADMAP.md` = the plan; leave CHANGELOG + KNOWN_ISSUES minimal.
 
 ## Step 3b — If EXISTING  (analyze → reconstruct → confirm)
 Recover from the code; ask the user only for what code can't reveal.
-1. **README (root) / `.claude/AGENTS.md`** ← manifest, scripts, entry points → real commands.
-2. **`.claude/docs/ROADMAP.md`** ← `TODO`/`FIXME`, open issues, unfinished branches → in-progress/pending.
-3. **`.claude/docs/KNOWN_ISSUES.md`** ← failing tests, `HACK`/`XXX`, obvious tech debt.
-4. **`.claude/docs/DECISIONS.md`** ← significant choices visible in the code, each
+1. **README (root) / `AGENTS.md`** ← manifest, scripts, entry points → real commands.
+2. **`docs/ROADMAP.md`** ← `TODO`/`FIXME`, open issues, unfinished branches → in-progress/pending.
+3. **`docs/KNOWN_ISSUES.md`** ← failing tests, `HACK`/`XXX`, obvious tech debt.
+4. **`docs/DECISIONS.md`** ← significant choices visible in the code, each
    marked *(inferred — confirm)*.
-5. **`.claude/CHANGELOG.md`** ← seed from `git log` / tags.
+5. **`CHANGELOG.md`** ← seed from `git log` / tags.
 6. Ask 2–3 questions for intent/priorities/the *why* only.
-7. Optionally invoke the `doc-keeper` agent to audit the reconstruction.
+7. Run the `doc-keeper` agent to audit the reconstruction.
 
 ## Step 4 — Report
 List which files were **created** vs **already existed**, and which still need the

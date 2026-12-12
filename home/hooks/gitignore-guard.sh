@@ -1,24 +1,23 @@
 #!/usr/bin/env bash
-# SessionStart hook: keep local + sensitive files out of git in every project.
-# Ensures .gitignore excludes the local AI workspace (.claude/) and common secret
-# files — BEFORE anything is written (gitignore can't un-track an already-committed
-# file). Idempotent, non-destructive; keeps .env.example tracked.
+# SessionStart: ignore generated local artifacts and credentials, preserving team config.
 set -euo pipefail
-
-[[ -d .git ]] || exit 0
+project_root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+cd "$project_root"
 gi=".gitignore"; touch "$gi"
 changed=0
 ensure() { grep -qxF "$1" "$gi" 2>/dev/null || { echo "$1" >> "$gi"; changed=1; }; }
-
-# .claude/ — local AI workspace (skip if already ignored, e.g. via a global gitignore)
-if ! git check-ignore -q .claude 2>/dev/null && ! grep -qxE '\.claude/?' "$gi" 2>/dev/null; then
-  printf '\n# Local Claude Code workspace (AI config, skills, specs, docs) — not shared\n' >> "$gi"
-  echo ".claude/" >> "$gi"; changed=1
-fi
-
-# Secret files — never commit. Order matters: the !.env.example negation must follow
-# .env.* so the placeholder template stays tracked.
-grep -qxF ".env" "$gi" 2>/dev/null || printf '\n# Secrets — never commit\n' >> "$gi"
+local_artifact() {
+  # Intentionally shared/tracked configuration and documentation retain their policy.
+  [[ -n "$(git ls-files -- "$1" 2>/dev/null)" ]] && return 0
+  ensure "$1"
+}
+for path in .project-memory/ .ua/ .understand-anything/ \
+  .claude/settings.local.json .claude/settings.local.json.pre-project-context \
+  .claude/CLAUDE.md .claude/AGENTS.md .claude/CHANGELOG.md \
+  .claude/docs/DECISIONS.md .claude/docs/ROADMAP.md .claude/docs/KNOWN_ISSUES.md; do
+  local_artifact "$path"
+done
+# Never add a blanket .claude/ ignore. Preserve any existing user-selected one.
 ensure ".env"
 ensure ".env.*"
 ensure "!.env.example"
@@ -27,6 +26,6 @@ ensure "*.key"
 ensure "*.p12"
 ensure "*.pfx"
 ensure "secrets.json"
-
-[[ "$changed" -eq 1 ]] && echo "[gitignore] guarded .claude/ + secret files in $gi"
+ensure "_to_delete/"
+[[ "$changed" -eq 1 ]] && echo "[gitignore] guarded generated local artifacts and secret files in $gi"
 exit 0

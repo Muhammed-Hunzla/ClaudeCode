@@ -4,11 +4,49 @@ config/mcp.json
 # Claude Code project-local permission state
 .claude/settings.local.json
 
-# Graphify generated output
-graphify-out/
+# Understand Anything generated output
+.ua/
+.understand-anything/
 
 # OS / editor noise
 .DS_Store
 *.swp
 .idea/
 .vscode/
+
+# Project-owned local evidence and Python build/test state
+.project-memory/
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+packages/project_context/dist/
+
+# Host-synchronized personal skills and the host's deleted-skill trash
+# (both created through the live ~/.claude/skills link)
+/home/skills/synced/
+/home/skills/.trash/
+
+# Locally bootstrapped governance docs (ADR 0005 default: local until deliberately shared)
+/CHANGELOG.md
+/docs/ROADMAP.md
+/docs/KNOWN_ISSUES.md
+/.project-memory/
+.claude/settings.local.json.pre-project-context
+.claude/CLAUDE.md
+.claude/AGENTS.md
+.claude/CHANGELOG.md
+.claude/docs/DECISIONS.md
+.claude/docs/ROADMAP.md
+.claude/docs/KNOWN_ISSUES.md
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets.json
+_to_delete/

@@ -25,18 +25,19 @@
 ## Project layout
 ```
 <top-level dirs and what each holds>
-.claude/        # all project config + docs (keeps this root clean)
+docs/           # shared project documentation
+.claude/        # optional Claude pointer and client-specific settings
 ```
 
 ## Documentation
-The root stays clean — full project docs live under `.claude/`:
+Shared documentation is used by both Claude Code and Codex:
 
 - `.claude/CLAUDE.md` — project router (auto-loaded context for AI)
-- `.claude/AGENTS.md` — how AI agents build/test/change this project
-- `.claude/CHANGELOG.md` — version history
-- `.claude/docs/DECISIONS.md` — why it's built this way (ADRs)
-- `.claude/docs/ROADMAP.md` — what's planned and in progress
-- `.claude/docs/KNOWN_ISSUES.md` — bugs, limitations, tech debt
+- `AGENTS.md` — how AI agents build/test/change this project
+- `CHANGELOG.md` — version history
+- `docs/DECISIONS.md` — why it's built this way (ADRs)
+- `docs/ROADMAP.md` — what's planned and in progress
+- `docs/KNOWN_ISSUES.md` — bugs, limitations, tech debt
 
 ## License
 <license>

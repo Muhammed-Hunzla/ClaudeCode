@@ -36,4 +36,4 @@ Instructions for AI coding agents working in this repository.
 | Source | <> |
 | Tests | <> |
 | Config | <> |
-| Docs | `.claude/docs/` |
+| Docs | `docs/` |

@@ -1,12 +1,22 @@
-## graphify
+## Understand Anything
 
-This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+Use the installed Understand Anything skills for codebase discovery. The usage
+and refresh policy lives in `home/rules/understand-anything.md`; follow that rule.
+Keep generated graphs local and verify graph-derived conclusions against source.
 
-When the user types `/graphify`, use the installed graphify skill or instructions before doing anything else.
+## Shared project context
 
-Rules:
-- For codebase questions, first run `graphify query "<question>"` when graphify-out/graph.json exists. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
-- Dirty graphify-out/ files are expected after hooks or incremental updates; dirty graph files are not a reason to skip graphify. Only skip graphify if the task is about stale or incorrect graph output, or the user explicitly says not to use it.
-- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
-- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
-- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+The client-neutral policy is `home/rules/project-context.md`; consult project
+context on every prompt. Runtime operations and limits are documented in
+`docs/PROJECT_CONTEXT.md`. The canonical package is `packages/project_context`.
+Keep its archives, indexes, generated graphs and personal configuration out of Git.
+
+## Spaces, continuity and health
+
+Company work lives in `~/Work/<Company>/` (a `.company` marker) and is walled off from other
+spaces and `~/Work/Personal` (ADR 0008); never work around a wall denial. Before stopping after
+source changes, update the resume note `.project-memory/resume/<branch>.md`, and when
+verification passed add a `- [area]` line to `CHANGELOG.md` (ADR 0009). While walls exist,
+only the user or the `project-context` program changes `~/.project-context` (ADR 0010).
+`project-context doctor` checks the environment, `project-context selftest` drives every hook,
+and `./setup.sh --rehearse` practises an install. Details: `docs/PROJECT_CONTEXT.md`.

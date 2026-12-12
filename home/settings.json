@@ -5,11 +5,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ~/.claude/hooks/gitignore-guard.sh"
+            "command": "bash \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/gitignore-guard.sh\""
           },
           {
             "type": "command",
-            "command": "bash ~/.claude/hooks/doc-check.sh"
+            "command": "bash \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/doc-check.sh\""
           }
         ]
       }
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ~/.claude/hooks/doc-staleness.sh"
+            "command": "bash \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/doc-staleness.sh\""
           }
         ]
       }
@@ -29,7 +29,8 @@
   "enabledPlugins": {
     "superpowers@superpowers-marketplace": true,
     "claude-mem@thedotmack": true,
-    "ui-ux-pro-max@ui-ux-pro-max-skill": true
+    "ui-ux-pro-max@ui-ux-pro-max-skill": true,
+    "understand-anything@understand-anything": true
   },
   "extraKnownMarketplaces": {
     "superpowers-marketplace": {
@@ -48,6 +49,12 @@
       "source": {
         "source": "github",
         "repo": "nextlevelbuilder/ui-ux-pro-max-skill"
+      }
+    },
+    "understand-anything": {
+      "source": {
+        "source": "github",
+        "repo": "Egonex-AI/Understand-Anything"
       }
     }
   },
