@@ -1,45 +1,18 @@
-# Documentation Standard
+# Documentation standard
 
-Every project keeps living documents so any human or AI can understand it fast.
-Each answers one question and owns that answer — no duplication.
+Every project keeps living docs; each answers one question and owns that answer.
 
-**Default shared layout:** `README.md`, `AGENTS.md` and `CHANGELOG.md` at the
-project root; decisions, roadmap and known issues under `docs/`. Both clients use
-these authoritative files. `.claude/CLAUDE.md` is only a thin pointer to them;
-Codex discovers the root `AGENTS.md` directly. Keep client-specific settings in
-their client directories. Preserve established layouts in existing repositories.
+| File | Answers |
+|---|---|
+| `README.md` (root) | What is this? How do I run it? (human front door) |
+| `AGENTS.md` (root) | How does an AI build/test/change it? |
+| `CHANGELOG.md` (root) | What changed, when? (Keep a Changelog) |
+| `docs/DECISIONS.md` or `docs/decisions/` | Why is it built this way? One ADR per decision (Context/Decision/Consequences) |
+| `docs/ROADMAP.md` | What's planned / in progress / pending? |
+| `docs/KNOWN_ISSUES.md` | What's broken or limited? |
 
-**Shared vs local:** preserve the repository's established authoritative docs.
-New locally bootstrapped governance files default to precise ignore entries;
-`.claude/` may also contain intentionally shared team configuration and is never
-blanket-ignored automatically. The README remains the human front door; deliberate
-team documentation can remain shared in its existing location. See
-`repo-hygiene.md` for generated-state and staged-file policy.
-
-| File | Answers | Format |
-|---|---|---|
-| `README.md` (root) | What is this? How do I run it? | human front door |
-| `.claude/CLAUDE.md` | (router) auto-loaded context, points to the rest | thin index |
-| `AGENTS.md` | How does an AI build/test/change it? | agent guide (open standard) |
-| `CHANGELOG.md` | What changed, when? | [Keep a Changelog](https://keepachangelog.com) |
-| `docs/DECISIONS.md` | Why is it built this way? | ADRs — one decision each (Context/Decision/Consequences) |
-| `docs/ROADMAP.md` | What's planned / in progress / pending? | status lists |
-| `docs/KNOWN_ISSUES.md` | What's broken or limited? | bugs, limitations, tech debt |
-
-Use `.agents/skills/` for shared project skills when supported; keep client-specific
-commands, agents and settings in the appropriate client directory. Do not duplicate
-a shared rule to accommodate a second client.
-
-## Rules
-- **Living, not aspirational.** These describe current reality and are updated as
-  part of finishing work — not written once and abandoned. A stale doc misleads.
-- **Single source of truth.** Status lives in ROADMAP only; decisions in DECISIONS
-  only. Never restate the same fact in three files — it will drift.
-- **One decision per ADR.** Never bundle unrelated decisions into one record.
-- **Machine-readable.** Consistent headings, tables, and status markers
-  (`[x]`/`[ ]`, `Shipped`/`In Progress`) so both humans skim and agents parse.
-
-## When to bootstrap
-Run `/bootstrap` in a new project to drop these six files from templates.
-Populate them from the actual code + a short chat with the user — don't leave
-template placeholders sitting as if they were real state.
+- `.claude/CLAUDE.md` is only a thin pointer; Codex reads root `AGENTS.md`. Client-specific commands, agents and settings stay in client dirs; shared project skills go in `.agents/skills/` when supported. Never duplicate a shared rule to accommodate a second client.
+- Existing repositories keep their established authoritative layout; never create a second copy elsewhere.
+- **Living and single-source:** update docs as part of finishing work. Status lives only in ROADMAP, decisions only in DECISIONS. Use machine-readable headings, tables and markers (`[x]`/`[ ]`, `Shipped`/`In Progress`).
+- **Changelog discipline:** add an entry only after the verify gate passes; one `- [Area] summary` line per change; a reversal is a new line naming the earlier entry's date. Doc-check flags format problems.
+- New local governance files get precise ignores; never blanket-ignore `.claude/` or `docs/` (`repo-hygiene.md`). Create missing docs with `/bootstrap`; never leave template placeholders as real state.

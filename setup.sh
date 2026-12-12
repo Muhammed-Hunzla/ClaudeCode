@@ -16,8 +16,15 @@
 #   ./setup.sh --check      # verify prerequisites only
 #   ./setup.sh --dry-run    # print actions, change nothing
 #   ./setup.sh --unlink     # remove symlinks this script created (restore backups)
+#   ./setup.sh --rehearse   # practice install in a temp HOME, then remove it (not spaces or symlinked skills folders)
 #
 set -euo pipefail
+
+# A rehearsal reuses the installed runtime; it never installs the runtime or capabilities.
+if [[ "${1:-}" == "--rehearse" ]]; then
+  # No __pycache__ from the installer's helper modules in the repo.
+  exec env PYTHONDONTWRITEBYTECODE=1 python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/install-environment.py" "$@"
+fi
 
 # Dual-client configuration is the default. Legacy external installers are kept
 # intact behind an explicit switch; they may download tools/start services.

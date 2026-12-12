@@ -6,9 +6,15 @@ import time
 import uuid
 from typing import Any
 
-from .ingest import redact
+from .ingest import keyed, redact
 from .knowledge import record_record
-from .models import PROMPT_SOURCE_PREFIX, json_text, require_text
+from .models import (
+    PROMPT_SOURCE_PREFIX,
+    is_continuation,
+    is_injected_context,
+    json_text,
+    require_text,
+)
 from .storage import increment_revision
 
 CHUNK_BYTES = 4096
@@ -72,7 +78,10 @@ SUBMISSION_SCHEMA = _object(
                 {
                     "source_id": {"type": "string"},
                     "target_id": {"type": "string"},
-                    "kind": {"type": "string"},
+                    "kind": {
+                        "type": "string",
+                        "description": "Fact links (optional, at most 6): kind is depends_on, supports, contradicts, updates or related; each end is a record id from this submission or a link_candidates id.",
+                    },
                     "evidence": _EVIDENCE,
                 },
                 ["source_id", "target_id", "kind", "evidence"],
@@ -82,6 +91,41 @@ SUBMISSION_SCHEMA = _object(
     },
     ["records", "entities", "relations", "reviewed_chunk_ids"],
 )
+SCHEMA_TEXT = json.dumps(SUBMISSION_SCHEMA, separators=(",", ":"))
+# The schema is sent once per client session; the show-once table tracks it like a pointer,
+# so startup/clear/compact resets resend it (retrieval.SHOWN_RESET_SOURCES).
+SCHEMA_LOCATOR = "schema:extraction-v2"
+SCHEMA_REF = SCHEMA_LOCATOR + " was sent earlier this session; full_schema=true resends it"
+LINK_KINDS = ("depends_on", "supports", "contradicts", "updates", "related")
+LINK_HINT = (
+    "Optional relations: link a new record (its submission id) to a link_candidates id only when "
+    "one truly depends_on, supports, contradicts or updates the other (else related); at most 6."
+)
+MAX_CANDIDATES = 6
+MAX_LINKS = 6
+
+
+def batch_terms(texts: list[str]) -> list[str]:
+    from .retrieval import frequent_terms
+
+    return frequent_terms(texts)
+
+
+def _candidate(row: Any) -> dict:
+    """One offered fact as the assistant sees it: id, kind and a 64-byte redacted title."""
+    from .retrieval import TITLE_BYTES, clip
+
+    return {
+        "id": row["record_id"],
+        "kind": row["kind"],
+        "title": clip(row["title"] or "", TITLE_BYTES),
+    }
+
+
+def _link_candidates(db: Any, texts: list[str]) -> list[dict]:
+    from .retrieval import ranked_records
+
+    return [_candidate(r) for r in ranked_records(db, batch_terms(texts))[:MAX_CANDIDATES]]
 
 
 def _capture_origin(row: Any, flags: dict) -> str | None:
@@ -134,10 +178,12 @@ def _sync(db: Any, client: str | None = None, session_id: str | None = None) -> 
         nested = metadata.get("metadata", {})
         flags = {**metadata, **(nested if isinstance(nested, dict) else {})}
         excluded = (
-            row["role"] not in ("user", "assistant", "document")
-            or row["body"].startswith(
-                ("PROJECT_CONTEXT_EXTRACTION_CONTINUE: ", "PROJECT CONTEXT LOOKUP\n")
-            )
+            bool(row["quarantined"])
+            or row["role"] not in ("user", "assistant", "document")
+            # Stop reasons Codex replays as prompts (hook text, never user evidence).
+            or is_continuation(row["body"])
+            # Hook-injected pointer blocks and policy lines (current and older formats).
+            or is_injected_context(row["body"])
             or any(
                 flags.get(k)
                 for k in ("context_packet", "retrieval_packet", "extraction_bookkeeping")
@@ -222,11 +268,40 @@ def extraction_status(engine: Any, project_id: str) -> dict:
         return _counts(db)
 
 
-def claim_extraction(engine: Any, project_id: str, client: str, session_id: str) -> dict:
+def claim_extraction(
+    engine: Any, project_id: str, client: str, session_id: str, full_schema: bool = False
+) -> dict:
     if client not in ("codex", "claude-code"):
         raise ValueError("Unsupported extraction client")
     require_text(client, "client")
-    require_text(session_id, "session_id")
+    raw_session = require_text(session_id, "session_id")
+    result = _claim(engine, project_id, client, keyed(raw_session))
+    if result["chunks"]:
+        from .retrieval import mark_shown, shown_locators
+
+        if full_schema or SCHEMA_LOCATOR not in shown_locators(
+            engine, project_id, client, raw_session
+        ):
+            result["submission_schema"] = SCHEMA_TEXT
+            mark_shown(engine, project_id, client, raw_session, [SCHEMA_LOCATOR])
+        else:
+            result["schema_ref"] = SCHEMA_REF
+    return result
+
+
+def _stored_candidates(db: Any, batch_id: str) -> list[dict]:
+    return [
+        _candidate(r)
+        for r in db.execute(
+            "SELECT r.record_id,r.kind,r.title FROM batch_link_candidates c "
+            "JOIN records r USING(record_id) WHERE c.batch_id=? ORDER BY c.rowid",
+            (batch_id,),
+        )
+    ]
+
+
+def _claim(engine: Any, project_id: str, client: str, session_id: str) -> dict:
+    """One leased batch for the (keyed) session, with link candidates; schema handled by caller."""
     with engine.connect(project_id) as db:
         db.execute("BEGIN IMMEDIATE")
         _sync(db, client, session_id)
@@ -278,6 +353,19 @@ def claim_extraction(engine: Any, project_id: str, client: str, session_id: str)
                     "UPDATE extraction_chunks SET batch_id=? WHERE chunk_id=?",
                     [(batch_id, r["chunk_id"]) for r in selected],
                 )
+                db.executemany(
+                    "INSERT OR IGNORE INTO batch_link_candidates(batch_id,record_id) VALUES(?,?)",
+                    [
+                        (batch_id, c["id"])
+                        for c in _link_candidates(db, [r["body"] for r in selected])
+                    ],
+                )
+        # Candidates matter only while a batch is leased; drop the rest.
+        db.execute(
+            "DELETE FROM batch_link_candidates WHERE batch_id NOT IN "
+            "(SELECT batch_id FROM extraction_batches WHERE status='leased')"
+        )
+        offered = _stored_candidates(db, batch_id) if selected else []
         return dict(
             batch_id=batch_id if selected else None,
             lease_token=lease_token if selected else None,
@@ -297,7 +385,7 @@ def claim_extraction(engine: Any, project_id: str, client: str, session_id: str)
                 }
                 for r in sorted(selected, key=lambda row: (row["event_id"], row["offset_bytes"]))
             ],
-            submission_schema=SUBMISSION_SCHEMA,
+            **({"link_candidates": offered, "link_hint": LINK_HINT} if offered else {}),
             **_counts(db),
         )
 
@@ -325,7 +413,8 @@ def complete_extraction(
     try:
         jsonschema.validate(payload, SUBMISSION_SCHEMA)
     except jsonschema.ValidationError:
-        raise ValueError("Invalid extraction submission schema") from None
+        # The schema is sent once per session, so the error carries it for a lost copy.
+        raise ValueError("Invalid extraction submission schema: " + SCHEMA_TEXT) from None
     fingerprint = hashlib.sha256(json_text(payload).encode()).hexdigest()
     with engine.connect(project_id) as db:
         db.execute("BEGIN IMMEDIATE")
@@ -334,7 +423,7 @@ def complete_extraction(
         ).fetchone()
         if batch is None or (batch["client"], batch["session_id"], batch["lease_token"]) != (
             client,
-            session_id,
+            keyed(session_id) if isinstance(session_id, str) else session_id,
             lease_token,
         ):
             raise ValueError("Invalid extraction lease ownership")
@@ -374,6 +463,7 @@ def complete_extraction(
             return list(dict.fromkeys(chunks[r["chunk_id"]]["event_id"] for r in item["evidence"]))
 
         ids: dict[str, str] = {}
+        submitted: set[str] = set()  # record ids saved by this submission (fact-link ends)
         receipt: dict[str, Any] = {
             "batch_id": batch_id,
             "record_ids": [],
@@ -412,7 +502,9 @@ def complete_extraction(
                 _db=db,
             )
             register(record, result["record_id"])
-            receipt["record_ids"].append(result["record_id"])
+            submitted.add(result["record_id"])
+            if result["record_id"] not in receipt["record_ids"]:  # Merged submissions share one.
+                receipt["record_ids"].append(result["record_id"])
         for entity in entities:
             evidence(entity)
             entity_id = str(uuid.uuid4())
@@ -429,15 +521,80 @@ def complete_extraction(
                 ),
             )
             receipt["entity_ids"].append(entity_id)
+        offered = {
+            r[0]
+            for r in db.execute(
+                "SELECT record_id FROM batch_link_candidates WHERE batch_id=?", (batch_id,)
+            )
+        }
+        fact_links = 0
+
+        def skip(relation: dict, reason: str) -> None:
+            # A bad link never costs the facts: it is left out and reported in the receipt.
+            receipt.setdefault("skipped_relations", []).append(
+                {
+                    "source_id": relation["source_id"],
+                    "target_id": relation["target_id"],
+                    "reason": reason,
+                }
+            )
+
+        def is_record(identity: str) -> bool:
+            return bool(
+                db.execute("SELECT 1 FROM records WHERE record_id=?", (identity,)).fetchone()
+            )
+
+        def is_entity(identity: str) -> bool:
+            return bool(
+                db.execute("SELECT 1 FROM entities WHERE entity_id=?", (identity,)).fetchone()
+            )
+
         for relation in relations:
-            evidence(relation)
+            try:
+                evidence(relation)
+            except ValueError:
+                skip(relation, "evidence")
+                continue
             endpoints = [ids.get(relation[k], relation[k]) for k in ("source_id", "target_id")]
-            for endpoint in endpoints:
-                if not db.execute(
+            if not all(
+                db.execute(
                     "SELECT record_id FROM records WHERE record_id=? UNION SELECT entity_id FROM entities WHERE entity_id=?",
                     (endpoint, endpoint),
-                ).fetchone():
+                ).fetchone()
+                for endpoint in endpoints
+            ):
+                if any(is_entity(endpoint) for endpoint in endpoints):
+                    # Entity relationships keep their original contract.
                     raise ValueError("Relationship endpoint does not belong to project")
+                skip(relation, "end")
+                continue
+            merged = endpoints[0] == endpoints[1] and relation["source_id"] != relation["target_id"]
+            if not merged and all(is_record(endpoint) for endpoint in endpoints):
+                # A fact link: an agreed kind, ends from this batch or its offered candidates.
+                if relation["kind"] not in LINK_KINDS:
+                    skip(relation, "kind")
+                    continue
+                if relation["source_id"] == relation["target_id"]:
+                    skip(relation, "self")
+                    continue
+                if not all(e in submitted or e in offered for e in endpoints):
+                    skip(relation, "end")
+                    continue
+                if endpoints[0] != endpoints[1]:
+                    if fact_links >= MAX_LINKS:
+                        skip(relation, "cap")
+                        continue
+                    fact_links += 1
+            if endpoints[0] == endpoints[1] and relation["source_id"] != relation["target_id"]:
+                # Two submissions merged into one row: a self-loop would be noise, so report it.
+                receipt.setdefault("merged_self_relation", []).append(
+                    {
+                        "source_id": relation["source_id"],
+                        "target_id": relation["target_id"],
+                        "record_id": endpoints[0],
+                    }
+                )
+                continue
             relation_id = str(uuid.uuid4())
             db.execute(
                 "INSERT INTO relations VALUES(?,?,?,?,?)",

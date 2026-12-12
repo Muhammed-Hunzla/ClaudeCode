@@ -9,6 +9,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .storage import MIGRATION_MARKER
+
 
 def _check_tree(root: Path) -> None:
     if root.is_symlink() or any(path.is_symlink() for path in root.rglob("*")):
@@ -23,6 +25,7 @@ def _copy_content(source: Path, target: Path) -> None:
             "memory.sqlite",
             "memory.sqlite-wal",
             "memory.sqlite-shm",
+            MIGRATION_MARKER,  # Local retry state of this store, never of a copy.
         ):
             continue
         dest = target / child.name

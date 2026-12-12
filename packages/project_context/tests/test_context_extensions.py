@@ -135,7 +135,7 @@ def test_prompt_hook_returns_fresh_evidence(tmp_path):
             "hook_event_name": "UserPromptSubmit",
             "session_id": "s",
             "turn_id": "t1",
-            "prompt": "header color",
+            "prompt": "What is the header color right now?",
             "cwd": str(root),
         },
     )
@@ -148,7 +148,7 @@ def test_prompt_hook_returns_fresh_evidence(tmp_path):
             "hook_event_name": "UserPromptSubmit",
             "session_id": "s",
             "turn_id": "t2",
-            "prompt": "header color",
+            "prompt": "What is the header color right now?",
             "cwd": str(root),
         },
     )

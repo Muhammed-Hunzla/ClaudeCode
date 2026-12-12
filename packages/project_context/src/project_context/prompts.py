@@ -10,6 +10,72 @@ from typing import Any
 from .models import PROMPT_SOURCE_PREFIX, json_text, utc_now
 
 
+def _record_prompt(
+    engine: Any,
+    project_id: str,
+    client: str,
+    session_id: str,
+    turn_id: str,
+    prompt_revision: str,
+    prompt: str,
+) -> dict[str, Any]:
+    """Capture the prompt as an event; every hook turn does this, injected or not.
+
+    record_event applies the prompt cap, redaction, secret quarantine and keyed identities.
+    """
+    return engine.record_event(
+        project_id,
+        {
+            "source": client,
+            "session_id": session_id,
+            "source_id": f"{PROMPT_SOURCE_PREFIX}{turn_id}:{prompt_revision}",
+            "role": "user",
+            "body": prompt,
+        },
+    )
+
+
+def _audit(
+    engine: Any,
+    project_id: str,
+    *,
+    retrieval_id: str,
+    client: str,
+    session_id: str,
+    turn_id: str,
+    prompt_revision: str,
+    project_revision: int,
+    evidence_ids: list[str],
+    status: str,
+    token_count: int,
+    started: float,
+    router_revision: str,
+    topic_ids: list[str],
+) -> None:
+    """One retrievals row per lookup; identities are stored keyed, as events store them."""
+    from .ingest import keyed
+
+    with engine.connect(project_id) as db:
+        db.execute(
+            "INSERT INTO retrievals(retrieval_id,client,session_id,turn_id,prompt_revision,project_revision,evidence_ids,status,token_count,latency_ms,router_revision,topic_ids,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                retrieval_id,
+                keyed(client),
+                keyed(session_id),
+                turn_id,
+                prompt_revision,
+                project_revision,
+                json_text(evidence_ids),
+                status,
+                token_count,
+                (time.monotonic() - started) * 1000,
+                router_revision,
+                json_text(topic_ids),
+                utc_now(),
+            ),
+        )
+
+
 def prepare_prompt(
     engine: Any,
     project_id: str,
@@ -25,18 +91,13 @@ def prepare_prompt(
     if not isinstance(budget_tokens, int) or not 512 <= budget_tokens <= 32000:
         raise ValueError("Prompt budget must be between 512 and 32000")
     started = time.monotonic()
-    from .ingest import redact
+    from .ingest import keyed, stored_body
 
     scope = engine.session_scope(project_id, client, session_id)
-    current = engine.record_event(
-        project_id,
-        {
-            "source": client,
-            "session_id": session_id,
-            "source_id": f"{PROMPT_SOURCE_PREFIX}{turn_id}:{prompt_revision}",
-            "role": "user",
-            "body": prompt,
-        },
+    # The store holds identities keyed (a secret-bearing id becomes "redacted:<sha256>").
+    stored_client, stored_session = keyed(client), keyed(session_id)
+    current = _record_prompt(
+        engine, project_id, client, session_id, turn_id, prompt_revision, prompt
     )
     query = prompt
     # Small follow-ups reuse task scope, while every turn still performs a fresh lookup.
@@ -50,9 +111,10 @@ def prepare_prompt(
         with engine.connect(project_id) as db:
             previous = db.execute(
                 "SELECT body FROM events WHERE source=? AND session_id=? AND role='user' AND event_id!=? "
+                "AND quarantined=0 "
                 "AND lower(trim(body,' .!?')) NOT IN ('yes','ok','continue','what remains','go ahead') "
                 "ORDER BY captured_at DESC LIMIT 1",
-                (client, session_id, current["event_id"]),
+                (stored_client, stored_session, current["event_id"]),
             ).fetchone()
         if previous:
             query = previous["body"]
@@ -72,7 +134,7 @@ def prepare_prompt(
             row[0]
             for row in db.execute(
                 "SELECT event_id FROM events WHERE source=? AND session_id=? AND source_id LIKE ?",
-                (client, session_id, f"{PROMPT_SOURCE_PREFIX}{turn_id}:%"),
+                (stored_client, stored_session, f"{PROMPT_SOURCE_PREFIX}{turn_id}:%"),
             )
         ]
     # Transcript capture can precede the prompt hook and use a different upstream ID.
@@ -82,11 +144,12 @@ def prepare_prompt(
         latest = db.execute(
             "SELECT event_id,body FROM events WHERE source=? AND session_id=? AND role='user' "
             "AND source_id NOT LIKE ? ORDER BY captured_at DESC LIMIT 1",
-            (client, session_id, PROMPT_SOURCE_PREFIX + "%"),
+            (stored_client, stored_session, PROMPT_SOURCE_PREFIX + "%"),
         ).fetchone()
-    if latest and latest["body"] == redact(prompt):
+    stored_prompt = stored_body(prompt, "user")
+    if latest and latest["body"] == stored_prompt:
         excluded.append(latest["event_id"])
-    filters = {"exclude_event_ids": excluded, "exclude_user_body": redact(prompt)}
+    filters = {"exclude_event_ids": excluded, "exclude_user_body": stored_prompt}
     if routes.get("event_ids"):
         filters["event_ids"] = routes["event_ids"]
     # Rendering/tool instructions are not the subject of a historical lookup.
@@ -164,23 +227,134 @@ def prepare_prompt(
     if not result["evidence"] and result["status"] == "ok":
         result["status"] = "budget_exhausted"
     result["token_count"] = len(json.dumps(result, ensure_ascii=False).encode())
-    with engine.connect(project_id) as db:
-        db.execute(
-            "INSERT INTO retrievals(retrieval_id,client,session_id,turn_id,prompt_revision,project_revision,evidence_ids,status,token_count,latency_ms,router_revision,topic_ids,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                retrieval_id,
-                client,
-                session_id,
-                turn_id,
-                prompt_revision,
-                revision,
-                json_text([r["event_id"] for r in result["evidence"]]),
-                result["status"],
-                result["token_count"],
-                (time.monotonic() - started) * 1000,
-                str(routes.get("router_revision", "")),
-                json_text(public_routes["topic_ids"]),
-                utc_now(),
-            ),
+    _audit(
+        engine,
+        project_id,
+        retrieval_id=retrieval_id,
+        client=client,
+        session_id=session_id,
+        turn_id=turn_id,
+        prompt_revision=prompt_revision,
+        project_revision=revision,
+        evidence_ids=[r["event_id"] for r in result["evidence"]],
+        status=result["status"],
+        token_count=result["token_count"],
+        started=started,
+        router_revision=str(routes.get("router_revision", "")),
+        topic_ids=public_routes["topic_ids"],
+    )
+    return result
+
+
+def prepare_pointers(
+    engine: Any,
+    project_id: str,
+    client: str,
+    session_id: str,
+    turn_id: str,
+    prompt_revision: str,
+    prompt: str,
+    mark: bool = True,
+) -> dict[str, Any]:
+    """Hook-path lookup: capture, gate, switch, then at most five show-once pointers.
+
+    Status is "ok", "no_match", "skipped", "paused" or "degraded" (a missing project or any
+    failure; the warning names only the exception type). Never raises; a non-string prompt
+    is treated as empty. With `mark` (the default) pointers are marked shown once their block
+    rendered; with `mark=False` the caller marks them (retrieval.mark_shown) after emitting the
+    block, so pointers never delivered stay eligible. The uncapped index refresh is not run
+    here: the prompt path refreshes only through `retrieval.pointers` (PROMPT_GRAPH_BYTES).
+
+    `store_failed` is True when the lookup or render step failed with a store error (OSError or
+    sqlite3.Error, MigrationError included): the hook then tries the read-only path.
+    """
+    from . import retrieval
+
+    if not isinstance(prompt, str):
+        prompt = ""
+    started = time.monotonic()
+    retrieval_id = str(uuid.uuid4())
+    result: dict[str, Any] = {
+        "retrieval_id": retrieval_id,
+        "project_id": project_id,
+        "status": "skipped",
+        "pointers": [],
+        "block": "",
+        "warnings": [],
+        "audit_persisted": False,
+        "store_failed": False,
+    }
+    warnings: list[str] = result["warnings"]
+    store_errors = (OSError, sqlite3.Error)
+    # Each step has its own handler so the warning says which step failed; every handler is
+    # broad because the hook path must never raise. Warnings name only the exception type.
+    try:
+        root = engine.project_root(project_id)
+    except Exception as exc:  # noqa: BLE001 - unknown, moved or walled-off project
+        result["status"] = "degraded"
+        warnings.append(f"project unavailable: {type(exc).__name__}")
+        return result
+    try:
+        _record_prompt(engine, project_id, client, session_id, turn_id, prompt_revision, prompt)
+    except Exception as exc:  # noqa: BLE001 - the lookup still runs without the capture
+        warnings.append(f"prompt not captured: {type(exc).__name__}")
+    items: list[Any] = []
+    block = ""
+    try:
+        if retrieval.context_paused(root):
+            status = "paused"
+        elif retrieval.should_skip(prompt):
+            status = "skipped"
+        else:
+            notes: list[str] = []
+            try:
+                # pointers applies query_terms(pointer_query(prompt)) and the capped refresh.
+                found = retrieval.pointers(
+                    engine, project_id, prompt, client, session_id, notes=notes, mark=False
+                )
+                status = "ok" if found else "no_match"
+                if found:
+                    block = retrieval.render_pointers(project_id, status, found)
+                items = found
+            except Exception as exc:  # noqa: BLE001 - nothing rendered, nothing marked
+                status, items, block = "degraded", [], ""
+                result["store_failed"] = isinstance(exc, store_errors)
+                notes.append(f"pointer lookup unavailable: {type(exc).__name__}")
+            warnings.extend(notes)
+            if items and mark:
+                try:
+                    retrieval.mark_shown(
+                        engine, project_id, client, session_id, [p.locator for p in items]
+                    )
+                except Exception as exc:  # noqa: BLE001 - delivered anyway; may repeat later
+                    warnings.append(f"pointers not marked shown: {type(exc).__name__}")
+    except Exception as exc:  # noqa: BLE001 - a gate (switch or skip rule) failed
+        status, items, block = "degraded", [], ""
+        result["store_failed"] = result["store_failed"] or isinstance(exc, store_errors)
+        warnings.append(f"context lookup failed: {type(exc).__name__}")
+    result.update(status=status, pointers=items, block=block)
+    try:
+        with engine.connect(project_id) as db:
+            revision = int(
+                db.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()[0]
+            )
+        _audit(
+            engine,
+            project_id,
+            retrieval_id=retrieval_id,
+            client=client,
+            session_id=session_id,
+            turn_id=turn_id,
+            prompt_revision=prompt_revision,
+            project_revision=revision,
+            evidence_ids=[pointer.locator for pointer in items],
+            status=status,
+            token_count=len(block.encode()),
+            started=started,
+            router_revision="",
+            topic_ids=[],
         )
+        result["audit_persisted"] = True
+    except Exception as exc:  # noqa: BLE001 - the result is still returned unaudited
+        warnings.append(f"audit not persisted: {type(exc).__name__}")
     return result

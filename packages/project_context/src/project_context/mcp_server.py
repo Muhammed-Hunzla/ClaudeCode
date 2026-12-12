@@ -6,6 +6,12 @@ from typing import Any
 def serve(engine: Any) -> None:
     from mcp.server.fastmcp import FastMCP
 
+    from .retrieval import current_space
+
+    if engine.space is None:
+        # Memory isolation (spec §4.6): tools see only projects in the launching space. The
+        # server has no session of its own, so CLAUDE_PROJECT_DIR or the cwd decides.
+        engine.space = current_space()
     server = FastMCP("project-context")
 
     @server.tool()
@@ -93,11 +99,33 @@ def serve(engine: Any) -> None:
         source_event_ids: list[str],
         status: str = "proposed",
         body: str | None = None,
+        subject_key: str | None = None,
+        valid_from: str | None = None,
     ) -> dict:
-        """Record source-backed requirements, tasks, findings and outcomes."""
+        """Record source-backed requirements, tasks, findings and outcomes.
+
+        status is proposed or confirmed (confirmed needs user or authoritative-document
+        evidence); observed is hook-only and rejected. Use proposed or confirmed; the other
+        lifecycle statuses are managed by the store. subject_key such as
+        status:<thing> or owner:<thing> makes the newest fact win; valid_from is ISO-8601.
+        """
         return engine.record_record(
-            project_id, kind, title, source_event_ids, status, body=body or title
+            project_id,
+            kind,
+            title,
+            source_event_ids,
+            status,
+            body=body or title,
+            subject_key=subject_key,
+            valid_from=valid_from,
         )
+
+    @server.tool()
+    def condense_memory(project_id: str, topic: str | None = None) -> dict:
+        """Summarise topics whose current records exceed ~200 lines; summaries cite members."""
+        from .knowledge import condense
+
+        return condense(engine, project_id, topic)
 
     @server.tool()
     def get_project_status(project_id: str) -> dict:
@@ -126,9 +154,15 @@ def serve(engine: Any) -> None:
         return refresh(engine, project_id)
 
     @server.tool()
-    def claim_extraction(project_id: str, client: str, session_id: str) -> dict:
-        """Lease bounded visible evidence for active-assistant review; no model is spawned."""
-        return engine.claim_extraction(project_id, client, session_id)
+    def claim_extraction(
+        project_id: str, client: str, session_id: str, full_schema: bool = False
+    ) -> dict:
+        """Lease bounded visible evidence for active-assistant review; no model is spawned.
+
+        The submission schema comes once per session (then `schema_ref`); pass
+        full_schema=true to get it again. `link_candidates` are earlier facts a new fact may link to.
+        """
+        return engine.claim_extraction(project_id, client, session_id, full_schema)
 
     @server.tool()
     def complete_extraction(

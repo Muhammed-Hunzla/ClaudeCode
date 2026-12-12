@@ -1,7 +1,10 @@
+import json
+
 import pytest
 
 from project_context.engine import Engine
 from project_context.hooks import handle_hook
+from project_context.models import STOP_CONTINUATIONS
 
 
 @pytest.fixture
@@ -30,6 +33,43 @@ def stop(e, p, client="codex", **extra):
     return handle_hook(
         e, client, dict(hook_event_name="Stop", session_id="s", project_ref=p, **extra)
     )
+
+
+@pytest.mark.parametrize("prefix", STOP_CONTINUATIONS)
+def test_replayed_continuations_never_become_claimable_user_text(project, prefix):
+    e, p = project
+    prompt(e, p)
+    replay = prefix + "Replayed stop reason: finish the turn"
+    # Captured by the prompt hook (the extraction prefix returns before capture) ...
+    handle_hook(
+        e,
+        "codex",
+        {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "s",
+            "project_ref": p,
+            "prompt": replay,
+            "turn_id": "t2",
+        },
+    )
+    # ... and as a transcript import would store it.
+    e.record_event(
+        p,
+        {
+            "source": "codex",
+            "session_id": "s",
+            "source_id": "transcript:replay",
+            "role": "user",
+            "body": replay,
+            "metadata": {"capture_origin": "transcript"},
+        },
+    )
+    batch = e.claim_extraction(p, "codex", "s")
+    assert "Use SQLite for storage." in json.dumps(batch)
+    assert "Replayed stop reason" not in json.dumps(batch)
+    with e.connect(p) as db:
+        bodies = [row[0] for row in db.execute("SELECT body FROM extraction_chunks")]
+    assert bodies and not any("Replayed stop reason" in body for body in bodies)
 
 
 @pytest.mark.parametrize("client", ["codex", "claude-code"])
@@ -125,18 +165,27 @@ def test_extracted_relationship_is_projected(project):
 
 def test_extraction_instruction_separate_from_untrusted_evidence(project):
     e, p = project
-    text = prompt(e, p)["hookSpecificOutput"]["additionalContext"]
-    assert text.index("claim_extraction") < text.index("Historical excerpts")
+    e.record_event(
+        p,
+        {"source": "test", "source_id": "db", "body": "We store project memory in SQLite storage"},
+    )
+    text = prompt(e, p, text="Should we keep SQLite for storage of memory?")["hookSpecificOutput"][
+        "additionalContext"
+    ]
+    assert text.index("claim_extraction") < text.index("PROJECT CONTEXT LOOKUP")
 
 
 @pytest.mark.parametrize("client", ["codex", "claude-code"])
 def test_modular_checkpoint_is_delivered_before_historical_evidence(project, client):
     e, p = project
+    e.record_event(
+        p, {"source": "test", "source_id": "dash", "body": "dashboard page layout agreed"}
+    )
     text = prompt(e, p, client, "Add a second dashboard page.")["hookSpecificOutput"][
         "additionalContext"
     ]
     assert "IMPLEMENTATION GATE:" in text
-    assert text.index("IMPLEMENTATION GATE:") < text.index("Historical excerpts")
+    assert text.index("IMPLEMENTATION GATE:") < text.index("PROJECT CONTEXT LOOKUP")
     assert "reusability.md" in text
     assert "Before editing" in text and "After the last edit" in text
     assert "all consumers" in text and "common pipeline" in text

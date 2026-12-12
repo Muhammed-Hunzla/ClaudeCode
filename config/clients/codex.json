@@ -5,7 +5,8 @@
     "UserPromptSubmit",
     "PreToolUse",
     "PostToolUse",
-    "Stop"
+    "Stop",
+    "PostCompact"
   ],
   "command": [
     "project-context",

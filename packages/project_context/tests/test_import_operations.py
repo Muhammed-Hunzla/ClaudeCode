@@ -103,6 +103,22 @@ def test_backup_snapshot_and_restore_metadata_and_refuse_overwrite(tmp_path):
         restore(snapshot, target)
 
 
+def test_backup_and_restore_never_copy_the_migration_failure_marker(tmp_path):
+    from project_context import storage
+    from project_context.operations import backup, restore
+
+    engine, project, root = setup(tmp_path)
+    memory = root / ".project-memory"
+    marker = memory / storage.MIGRATION_MARKER
+    marker.write_text('{"cause": "x", "at": "2000-01-01T00:00:00+00:00"}')
+    snapshot = Path(backup(engine, project)["path"])
+    assert not (snapshot / storage.MIGRATION_MARKER).exists()
+    (snapshot / storage.MIGRATION_MARKER).write_text("{}")  # e.g. an older snapshot had one
+    target = tmp_path / "restored"
+    restore(snapshot, target)
+    assert not (target / storage.MIGRATION_MARKER).exists()
+
+
 def test_backup_rejects_symlinks_and_restore_invalid_database(tmp_path):
     from project_context.operations import backup, restore
 
@@ -263,7 +279,7 @@ def test_hook_capture_failure_preserves_lookup_and_reports_warning(tmp_path):
             "session_id": "s",
             "cwd": str(root),
             "hook_event_name": "UserPromptSubmit",
-            "prompt": "header",
+            "prompt": "Remind me about the header violet choice",
             "transcript_path": str(transcript),
         },
     )
@@ -322,7 +338,7 @@ def test_hook_auto_enrolls_confident_workspace_and_captures_stop(tmp_path, monke
             "hook_event_name": "UserPromptSubmit",
         },
     )
-    assert "LOOKUP" in output["hookSpecificOutput"]["additionalContext"]
+    assert "IMPLEMENTATION GATE:" in output["hookSpecificOutput"]["additionalContext"]
     project = engine.projects()[0]["project_id"]
     handle_hook(
         engine,
@@ -377,7 +393,10 @@ def test_hook_binding_followup_without_cwd_and_prompt_path_override(tmp_path):
     engine.record_event(other_id, {"source": "test", "source_id": "x", "body": "violet navigation"})
     handle_hook(engine, "codex", {"session_id": "s", "cwd": str(root), "prompt": "hello"})
     follow = handle_hook(engine, "codex", {"session_id": "s", "prompt": "navigation"})
-    assert project in follow["hookSpecificOutput"]["additionalContext"]
+    assert "hookSpecificOutput" in follow
+    with engine.connect(project) as db:
+        # Both turns (cwd-bound, then follow-up without cwd) were audited in the bound project.
+        assert db.execute("SELECT COUNT(*) FROM retrievals WHERE session_id='s'").fetchone()[0] == 2
     overridden = handle_hook(
         engine, "codex", {"session_id": "s", "cwd": str(root), "prompt": f"For {other}, navigation"}
     )
@@ -622,7 +641,12 @@ def test_hook_conservative_named_project_override_and_maintenance(tmp_path, monk
         "codex",
         {"session_id": "s", "cwd": str(root), "prompt": "For project Orion, continue navigation"},
     )
-    assert other_id in result["hookSpecificOutput"]["additionalContext"]
+    assert "hookSpecificOutput" in result
+    with engine.connect(other_id) as db:
+        # The named override routed the lookup (and its audit row) to Orion, not the cwd project.
+        assert db.execute("SELECT COUNT(*) FROM retrievals").fetchone()[0] == 1
+    with engine.connect(_project) as db:
+        assert db.execute("SELECT COUNT(*) FROM retrievals").fetchone()[0] == 0
     calls = []
     monkeypatch.setattr(
         maintenance,
@@ -643,24 +667,24 @@ def test_hook_conservative_named_project_override_and_maintenance(tmp_path, monk
     assert "database evidence remains available" in stop["systemMessage"]
 
 
-def test_hook_prepare_write_failure_uses_read_only_existing_evidence(tmp_path, monkeypatch):
+def test_hook_prepare_write_failure_uses_read_only_existing_evidence(
+    tmp_path, read_only_store_during_lookup
+):
     from project_context.hooks import handle_hook
 
     engine, project, root = setup(tmp_path)
     engine.record_event(
         project, {"source": "test", "source_id": "fact", "body": "navigation violet"}
     )
-
-    def fail(*args, **kwargs):
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(engine, "prepare_prompt", fail)
+    # The hook's lookup is prompts.prepare_pointers; it never raises, so the fallback is driven by
+    # a real writable-store failure (its store_failed flag), not by a raising stand-in.
     result = handle_hook(
         engine,
         "codex",
         {"session_id": "s", "cwd": str(root), "prompt": "What is the navigation color?"},
     )
     text = result["hookSpecificOutput"]["additionalContext"]
+    assert read_only_store_during_lookup["read_only"] == 1
     assert "violet" in text and "degraded" in text and "unpersisted" in text
     assert len(text.encode()) <= 2000
 
@@ -672,7 +696,10 @@ def test_hook_delivery_audit_failure_does_not_discard_prepared_evidence(tmp_path
     engine.record_event(
         project, {"source": "test", "source_id": "fact", "body": "navigation violet"}
     )
-    prepare = engine.prepare_prompt
+    from project_context import prompts
+
+    # The hook's lookup is prompts.prepare_pointers now; lock the store right after it.
+    prepare = prompts.prepare_pointers
     original_connect = engine.connect
     prepared = False
 
@@ -688,7 +715,7 @@ def test_hook_delivery_audit_failure_does_not_discard_prepared_evidence(tmp_path
         return packet
 
     monkeypatch.setattr(engine, "connect", connect)
-    monkeypatch.setattr(engine, "prepare_prompt", prepare_then_lock)
+    monkeypatch.setattr(prompts, "prepare_pointers", prepare_then_lock)
     result = handle_hook(
         engine,
         "codex",
@@ -775,3 +802,40 @@ def test_claude_history_found_for_roots_with_dots_and_underscores(tmp_path, monk
         json.dumps({"type": "user", "uuid": "u", "message": {"role": "user", "content": "ours"}})
     )
     assert [entry["client"] for entry in discover_history(engine, project)] == ["claude-code"]
+
+
+def test_codex_host_injected_context_is_not_user_evidence(tmp_path):
+    from project_context.imports import import_transcript
+
+    engine, project, _ = setup(tmp_path)
+    path = tmp_path / "codex.jsonl"
+
+    def said(text, role="user"):
+        return {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": role,
+                "content": [{"type": "input_text", "text": text}],
+            },
+        }
+
+    injected = [
+        "# AGENTS.md instructions\n\n<INSTRUCTIONS>rules</INSTRUCTIONS>",
+        "<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>",
+        '<hook_prompt hook_run_id="stop:7">continue extraction</hook_prompt>',
+        '<external_codex_apps_open_page>{"page_id": "x"}</external_codex_apps_open_page>',
+    ]
+    kept = [
+        "# Files mentioned by the user:\n\n## a.py\nPlease refactor a.py",
+        '<send_user_message_question_reply>[{"answer": "yes"}]',
+        "A plain prompt the user typed",
+    ]
+    rows = [{"type": "session_meta", "payload": {"id": "s", "cwd": "/repo"}}]
+    rows += [said(text) for text in injected + kept]
+    rows.append({"type": "event_msg", "payload": {"type": "user_message", "message": "typed"}})
+    path.write_text("\n".join(map(json.dumps, rows)))
+    import_transcript(engine, project, path, "codex")
+    with engine.connect(project) as db:
+        bodies = {r[0] for r in db.execute("select body from events where role='user'")}
+    assert bodies == {*kept, "typed"}

@@ -49,3 +49,4 @@ packages/project_context/dist/
 *.p12
 *.pfx
 secrets.json
+_to_delete/

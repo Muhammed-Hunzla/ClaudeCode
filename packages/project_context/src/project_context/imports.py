@@ -7,6 +7,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from . import storage
+
 
 def _text(content: Any) -> str:
     if isinstance(content, str):
@@ -25,6 +27,15 @@ def _text(content: Any) -> str:
 # Claude Code rows the user did not type: injected skill/command text, compaction
 # summaries and subagent (sidechain) conversations.
 _NOT_USER_AUTHORED = ("isMeta", "isCompactSummary", "isSidechain")
+# Codex injects host context as role=user messages, recognisable only by their opening
+# heading or tag. File-attachment wrappers and question-card replies are user-authored
+# and deliberately absent from this list.
+_HOST_INJECTED_PREFIXES = (
+    "# AGENTS.md instructions",
+    "<environment_context>",
+    "<hook_prompt",
+    "<external_codex_apps_open_page>",
+)
 
 
 def _visible_message(*containers: Any) -> bool:
@@ -33,6 +44,10 @@ def _visible_message(*containers: Any) -> bool:
         if not isinstance(container, dict):
             continue
         if any(container.get(flag) is True for flag in _NOT_USER_AUTHORED):
+            return False
+        if container.get("role") == "user" and (
+            _text(container.get("content")).lstrip().startswith(_HOST_INJECTED_PREFIXES)
+        ):
             return False
         if any(str(container.get(key, "")).lower() in hidden for key in ("role", "type")):
             return False
@@ -73,8 +88,7 @@ def import_transcript(engine: Any, project_id: str, path: Path, client: str) -> 
     stat = path.stat()
     key = "transcript:" + hashlib.sha256((client + str(path)).encode()).hexdigest()
     with engine.connect(project_id) as db:
-        old = db.execute("SELECT cursor FROM sync_state WHERE source_id=?", (key,)).fetchone()
-    state = json.loads(old[0]) if old and old[0] else {}
+        state = storage.load_state(db, key) or {}
     if (
         state.get("inode") != stat.st_ino
         or state.get("device") != stat.st_dev
@@ -194,11 +208,7 @@ def import_transcript(engine: Any, project_id: str, path: Path, client: str) -> 
         "line_number": line_number,
     }
     with engine.connect(project_id) as db:
-        db.execute(
-            "INSERT INTO sync_state(source_id,cursor,status) VALUES(?,?,?) "
-            "ON CONFLICT(source_id) DO UPDATE SET cursor=excluded.cursor,status=excluded.status",
-            (key, json.dumps(state), "partial" if partial else "current"),
-        )
+        storage.save_state(db, key, state, "partial" if partial else "current")
     return {
         "inserted": inserted,
         "messages": messages,
@@ -300,9 +310,11 @@ def discover_history(engine: Any, project_id: str) -> list[dict[str, Any]]:
     # Claude Code names project folders by replacing non-alphanumeric characters with "-"
     # (observed for "/" and "."); the "/"-only spelling is kept for older folders.
     encoded_names = {re.sub(r"[^A-Za-z0-9-]", "-", str(root)), str(root).replace("/", "-")}
+    from .spaces import client_config_dir
+
     sources = [
-        ("claude-code", Path.home() / ".claude/projects"),
-        ("codex", Path.home() / ".codex/sessions"),
+        ("claude-code", client_config_dir("claude-code") / "projects"),
+        ("codex", client_config_dir("codex") / "sessions"),
     ]
     manifest: list[dict[str, Any]] = []
     for client, directory in sources:

@@ -47,7 +47,7 @@ Recover from the code; ask the user only for what code can't reveal.
    marked *(inferred — confirm)*.
 5. **`CHANGELOG.md`** ← seed from `git log` / tags.
 6. Ask 2–3 questions for intent/priorities/the *why* only.
-7. Optionally invoke the `doc-keeper` agent to audit the reconstruction.
+7. Run the `doc-keeper` agent to audit the reconstruction.
 
 ## Step 4 — Report
 List which files were **created** vs **already existed**, and which still need the

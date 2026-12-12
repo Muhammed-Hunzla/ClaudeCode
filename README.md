@@ -21,7 +21,7 @@ ClaudeCode/
 ├── home/                       # MY authored config → SYMLINKED into ~/.claude/
 │   ├── CLAUDE.md               #   thin ROUTER (indexes the rules)
 │   ├── settings.json           #   theme + governance hooks
-│   ├── rules/                  #   15 always-on rules — see the router for the index
+│   ├── rules/                  #   17 always-on rules — see the router for the index
 │   ├── skills/                 #   explain-code · debug-helper · test-writer
 │   ├── agents/                 #   doc-keeper
 │   ├── commands/               #   /bootstrap
@@ -60,7 +60,7 @@ cd ClaudeCode
 chmod +x setup.sh
 ./setup.sh --check      # verify prerequisites
 ./setup.sh --dry-run    # preview every action
-./setup.sh              # install + symlink config into ~/.claude/
+./setup.sh              # install: link shared config into Claude Code and Codex, register hooks, MCP and the health agent
 ```
 
 ## Commands
@@ -70,16 +70,22 @@ chmod +x setup.sh
 | `./setup.sh --check` | Read-only selected-client/runtime/collision diagnostics |
 | `./setup.sh --dry-run` | Print actions, change nothing |
 | `./setup.sh --unlink` | Remove owned shared-environment bindings; preserve archives |
+| `./setup.sh --rehearse` | Practice install in a temporary HOME: show the diff, run the self-test, unlink, confirm no residue |
+| `project-context doctor [--check NAME] [--no-network]` | Run the health checks; exits non-zero when one fails |
+| `project-context selftest` | Drive every hook for both clients in a throwaway HOME |
+| `project-context space new <id>` / `space list` | Create or list company spaces |
 
-## Rules (15)
+## Rules (17)
 Always-on guidance, one per file, indexed by the thin `home/CLAUDE.md` router
 (the router is the source of truth):
 
 | Rule | Governs |
 |---|---|
+| `project-context` | every prompt: resolve the project, consult the router, capture outcomes |
 | `workflow` | **the one process (master map)** — phases + which rule/tool owns each |
+| `principles` | small working principles, context budget, report format |
 | `code-quality` | single source of truth, naming, security baseline |
-| `reusability` | build once / use everywhere; Rule of Three; wrong-abstraction guardrail |
+| `reusability` | build once / use everywhere; share from the second matching use; pre-build and completion checks |
 | `git-workflow` | branching, commit format, PR conventions |
 | `documentation` | shared governance docs; preserve existing layouts |
 | `project-onboarding` | new vs existing project intake |
@@ -105,7 +111,8 @@ Always-on guidance, one per file, indexed by the thin `home/CLAUDE.md` router
 
 Installed by `setup.sh` through the marketplace/plugin lists. Requires Node.js >= 22
 and pnpm >= 10 for the analysis tooling; the upstream skill builds its core on first use.
-Use `/understand` to build or incrementally refresh the graph, `/understand-chat`
+Code maps run in auto mode in every code project (the session card asks to build or
+refresh them; see `docs/PROJECT_CONTEXT.md`). Use `/understand` to build or refresh, `/understand-chat`
 to ask questions, `/understand-explain` for a focused explanation, and
 `/understand-dashboard` to explore visually. Analysis uses the host's configured
 AI model; it is not a zero-token local-only operation.
@@ -178,7 +185,9 @@ configuration receives a `.pre-project-context` backup before its first change.
 Claude bootstrap now links the repository templates; Codex bootstrap and
 read-only doc-keeper workflows reference the same canonical instructions.
 
-Lifecycle bindings cover SessionStart, UserPromptSubmit, PostToolUse, and Stop.
+Lifecycle bindings cover SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop and
+PostCompact. Hook command strings never change between versions, so existing Codex trust stays
+valid.
 Codex hook configuration still requires the supported client's review/trust
 flow. The installer never writes trusted hashes or bypasses hook approval.
 Generated configuration alone is not proof of automatic prompt coverage.
@@ -218,3 +227,12 @@ Claude session; it does not disable the plugin in other projects.
 See [the operations guide](docs/PROJECT_CONTEXT.md) for local history import,
 retrieval, the separate context graph, backup/restore and verification commands.
 The storage and client boundary is recorded in [ADR 0001](docs/decisions/0001-project-owned-context.md).
+
+### Spaces, continuity and health
+
+Company work lives in `~/Work/<Company>/` with a `.company` marker and is walled off from other
+companies and from `~/Work/Personal` ([ADR 0008](docs/decisions/0008-company-spaces-and-walls.md)).
+Each project keeps a per-branch resume note that the session-start card shows and the Stop hook
+asks you to update ([ADR 0009](docs/decisions/0009-resume-notes-and-stop-record-check.md)). A daily
+LaunchAgent runs `project-context doctor`; failures appear on the next start card. Details are in
+[the operations guide](docs/PROJECT_CONTEXT.md).

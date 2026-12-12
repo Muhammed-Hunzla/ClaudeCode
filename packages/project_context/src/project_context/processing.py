@@ -68,7 +68,8 @@ def process_pending(
         events = [
             dict(row)
             for row in db.execute(
-                "SELECT event_id FROM events WHERE event_id NOT IN (SELECT event_id FROM processed_events WHERE provider=?) "
+                "SELECT event_id FROM events WHERE quarantined=0 "
+                "AND event_id NOT IN (SELECT event_id FROM processed_events WHERE provider=?) "
                 "AND event_id NOT IN (SELECT event_id FROM processing_skips WHERE provider=?) ORDER BY captured_at LIMIT ?",
                 (provider.name, provider.name, batch_size),
             )

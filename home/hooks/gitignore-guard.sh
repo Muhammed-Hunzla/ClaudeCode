@@ -26,5 +26,6 @@ ensure "*.key"
 ensure "*.p12"
 ensure "*.pfx"
 ensure "secrets.json"
+ensure "_to_delete/"
 [[ "$changed" -eq 1 ]] && echo "[gitignore] guarded generated local artifacts and secret files in $gi"
 exit 0

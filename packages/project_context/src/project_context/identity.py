@@ -11,9 +11,14 @@ from typing import Any
 from .models import json_text
 
 
+def default_registry_dir() -> Path:
+    """The registry every client, hook and the session card use unless told otherwise."""
+    return (Path.home() / ".local/share/project-context").resolve()
+
+
 class Identity:
     def __init__(self, registry_dir: Path | None = None):
-        self.registry_dir = (registry_dir or Path.home() / ".local/share/project-context").resolve()
+        self.registry_dir = (registry_dir or default_registry_dir()).resolve()
         self.registry_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.registry = self.registry_dir / "registry.sqlite"
         with sqlite3.connect(self.registry) as db:
@@ -39,10 +44,15 @@ class Identity:
                 return root
         raise ValueError("Unknown project ID")
 
+    def admit_root(self, root: Path) -> None:
+        """Raise ValueError when `root` may not be enrolled; called before register writes
+        anything, for the given root and again for a linked worktree's main checkout."""
+
     def register(self, root: Path, name: str | None = None) -> dict[str, Any]:
         root = root.expanduser().resolve(strict=True)
         if not root.is_dir():
             raise ValueError("Project root must be a directory")
+        self.admit_root(root)
         # Linked worktrees resolve to the main checkout and share its evidence store.
         git = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "--git-common-dir"],
@@ -54,6 +64,7 @@ class Identity:
             common = (root / git.stdout.strip()).resolve()
             if common.name == ".git" and common.parent != root:
                 root = common.parent
+                self.admit_root(root)  # the main checkout is what gets written
             tracked = subprocess.run(
                 ["git", "-C", str(root), "ls-files", "--", ".project-memory"],
                 capture_output=True,

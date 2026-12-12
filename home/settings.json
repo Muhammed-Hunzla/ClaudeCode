@@ -5,11 +5,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ~/.claude/hooks/gitignore-guard.sh"
+            "command": "bash \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/gitignore-guard.sh\""
           },
           {
             "type": "command",
-            "command": "bash ~/.claude/hooks/doc-check.sh"
+            "command": "bash \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/doc-check.sh\""
           }
         ]
       }
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ~/.claude/hooks/doc-staleness.sh"
+            "command": "bash \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/doc-staleness.sh\""
           }
         ]
       }

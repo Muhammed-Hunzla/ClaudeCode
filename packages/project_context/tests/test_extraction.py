@@ -305,6 +305,8 @@ def test_expiry_boundary_cannot_strand_pending_chunks(setup, monkeypatch):
 def test_migrate_draft_v2_chunks_preserving_provenance(setup):
     import sqlite3
 
+    from project_context import storage
+
     e, p = setup
     b = claim_extraction(e, p, "codex", "s")
     path = e.project_root(p) / ".project-memory/memory.sqlite"
@@ -318,8 +320,10 @@ def test_migrate_draft_v2_chunks_preserving_provenance(setup):
         assert row["chunk_id"] == b["chunks"][0]["chunk_id"]
         assert row["offset_bytes"] == 0
         assert row["total_bytes"] == len(b"Use SQLite.")
-        assert db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 3
-    assert path.with_suffix(".pre-v3.sqlite").exists()
+        assert db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == (
+            storage.SCHEMA_VERSION
+        )
+    assert path.with_suffix(f".pre-v{storage.SCHEMA_VERSION}.sqlite").exists()
     assert finish(e, p, b)["batch_id"] == b["batch_id"]
 
 

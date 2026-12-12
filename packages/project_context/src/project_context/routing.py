@@ -45,7 +45,7 @@ def atomic_write(path: Path, text: str) -> None:
             os.unlink(name)
 
 
-def _topics(text: str) -> list[str]:
+def topics(text: str) -> list[str]:
     words = set(re.findall(r"\w+", text.lower()))
     return [name for name, terms in VOCABULARY.items() if words & terms] or ["general"]
 
@@ -76,6 +76,17 @@ def publish_context(engine: Any, project_id: str) -> dict[str, Any]:
         return _publish_locked(engine, project_id)
 
 
+def republish_clean(engine: Any, project_id: str) -> dict[str, Any]:
+    """Publish the current revision and delete every older one (used after forget)."""
+    root = engine.project_root(project_id) / ".project-memory/context"
+    with projection_lock(root):
+        result = _publish_locked(engine, project_id)
+        for old in (root / "wiki").glob("rev-*"):
+            if old.name != f"rev-{result['revision']}" and old.is_dir() and not old.is_symlink():
+                shutil.rmtree(old)
+    return result
+
+
 def _publish_locked(engine: Any, project_id: str) -> dict[str, Any]:
     root = engine.project_root(project_id) / ".project-memory/context"
     with engine.connect(project_id) as db:
@@ -85,7 +96,8 @@ def _publish_locked(engine: Any, project_id: str) -> dict[str, Any]:
         events = [
             dict(r)
             for r in db.execute(
-                "SELECT event_id,body FROM events ORDER BY captured_at DESC LIMIT 2000"
+                "SELECT event_id,body FROM events WHERE quarantined=0 "
+                "ORDER BY captured_at DESC LIMIT 2000"
             )
         ]
         records = [
@@ -121,7 +133,7 @@ def _publish_locked(engine: Any, project_id: str) -> dict[str, Any]:
 
     buckets: dict[str, list[str]] = {}
     for event in events:
-        for topic in _topics(event["body"]):
+        for topic in topics(event["body"]):
             bucket = buckets.setdefault(topic, [])
             if len(bucket) < 100:
                 bucket.append(event["event_id"])
@@ -257,8 +269,8 @@ def select_routes(engine: Any, project_id: str, prompt: str) -> dict[str, Any]:
     except (OSError, ValueError):
         publish_context(engine, project_id)
         manifest = _read_manifest(index, project_id)
-    topics = set(_topics(prompt)) - {"general"}
-    matches = [r for r in manifest["routes"] if r["topic_id"] in topics]
+    topics_found = set(topics(prompt)) - {"general"}
+    matches = [r for r in manifest["routes"] if r["topic_id"] in topics_found]
     evidence_ids = []
     readable = []
     for route in matches:

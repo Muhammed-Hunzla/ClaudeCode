@@ -2,9 +2,30 @@
 """Locate installed upstream capabilities without copying their policies or data."""
 
 import argparse
+import importlib.util
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LAYOUT_FILE = ROOT / "packages/project_context/src/project_context/space_layout.py"
+_LAYOUT = []
+
+
+def load_layout():
+    """The shared space layout (Python 3.9-compatible), loaded once by file path."""
+    if not _LAYOUT:
+        spec = importlib.util.spec_from_file_location("space_layout", LAYOUT_FILE)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _LAYOUT.append(module)
+    return _LAYOUT[0]
+
+
+def client_home(client, profile):
+    """Main client folder (CLAUDE_CONFIG_DIR / CODEX_HOME honoured only for the real home)."""
+    return load_layout().main_client_home(client, profile, os.environ)
 
 
 def locate(profile, capability):
@@ -23,7 +44,7 @@ def locate(profile, capability):
         return path
     if capability == "ui-ux-pro-max":
         candidates = sorted(
-            (profile / ".claude/plugins/cache/ui-ux-pro-max-skill/ui-ux-pro-max").glob(
+            (client_home("claude-code", profile) / "plugins/cache/ui-ux-pro-max-skill/ui-ux-pro-max").glob(
                 "*/.claude/skills/ui-ux-pro-max/scripts/search.py"
             )
         )
@@ -37,13 +58,13 @@ def locate(profile, capability):
             return path
     if capability == "superpowers":
         candidates = sorted(
-            (profile / ".codex/plugins/cache/openai-curated/superpowers").glob(
+            (client_home("codex", profile) / "plugins/cache/openai-curated/superpowers").glob(
                 "*/skills/using-superpowers/SKILL.md"
             )
         )
         candidates += sorted(
             (
-                profile / ".claude/plugins/cache/superpowers-marketplace/superpowers"
+                client_home("claude-code", profile) / "plugins/cache/superpowers-marketplace/superpowers"
             ).glob("*/skills/using-superpowers/SKILL.md")
         )
         if candidates:
