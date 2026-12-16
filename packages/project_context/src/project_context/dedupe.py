@@ -40,7 +40,7 @@ def similarity(a: str, b: str) -> float:
 
 _WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)?")
 _DIGITS = re.compile(r"\d+")
-# Conservative: any doubt keeps two near-identical texts apart (spec §5.1, Task 22 review C1).
+# Conservative: any doubt keeps two near-identical texts apart (spec §5.1).
 NEGATIONS = frozenset({"not", "no", "never", "none", "nor", "cannot", "without"})
 # Apostrophe-less spellings of the n't contractions, which the word pattern cannot see.
 _BARE_CONTRACTIONS = frozenset(
@@ -50,7 +50,7 @@ _BARE_CONTRACTIONS = frozenset(
     }
 )  # fmt: skip
 NEGATING_PREFIXES = ("un", "in", "im", "il", "ir", "dis", "non")
-# A closed set of words that change what a fact means (Task 22 review N1). Any of them found
+# A closed set of words that change what a fact means. Any of them found
 # in only one of two texts blocks a fuzzy merge. Matching is by prefix for the action stems
 # (fails, failing, avoided, ...), by whole word for the rest.
 NEGATIVE_ACTION_STEMS = (

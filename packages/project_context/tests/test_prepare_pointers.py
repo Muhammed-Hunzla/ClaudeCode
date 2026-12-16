@@ -3,20 +3,13 @@ import json
 import sqlite3
 
 import pytest
+from helpers import make_engine
 
 from project_context import models, prompts, retrieval
-from project_context.engine import Engine
 from project_context.prompts import prepare_pointers
 from project_context.storage import MigrationError
 
 QUESTION = "What is the header colour on desktop?"
-
-
-def make_engine(tmp_path):
-    root = tmp_path / "project"
-    root.mkdir()
-    engine = Engine(tmp_path / "registry")
-    return engine, engine.register(root)["project_id"], root
 
 
 def add_header_event(engine, project):
@@ -157,19 +150,6 @@ def test_non_string_prompt_is_skipped_without_raising(tmp_path, prompt):
     assert result["audit_persisted"] is True
 
 
-@pytest.mark.parametrize("error", [KeyError("k"), TypeError("t"), AttributeError("a")])
-def test_unexpected_lookup_error_degrades(tmp_path, monkeypatch, error):
-    engine, project, _ = make_engine(tmp_path)
-
-    def broken(*_args, **_kwargs):
-        raise error
-
-    monkeypatch.setattr(retrieval, "pointers", broken)
-    result = prepare_pointers(engine, project, "codex", "s", "t", "1", QUESTION)
-    assert result["status"] == "degraded" and result["pointers"] == []
-    assert result["warnings"] == [f"pointer lookup unavailable: {type(error).__name__}"]
-
-
 @pytest.mark.parametrize("target", ["should_skip", "context_paused"])
 def test_gate_errors_degrade(tmp_path, monkeypatch, target):
     engine, project, _ = make_engine(tmp_path)
@@ -273,6 +253,9 @@ def test_pointers_shown_once_per_session(tmp_path):
         sqlite3.OperationalError("database is locked"),
         MigrationError("rolled back"),
         ValueError("unknown project"),
+        KeyError("missing-key"),
+        TypeError("wrong-type"),
+        AttributeError("no-attribute"),
     ],
 )
 def test_lookup_failure_degrades_without_raising(tmp_path, monkeypatch, error):

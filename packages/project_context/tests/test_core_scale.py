@@ -8,14 +8,11 @@ from statistics import quantiles
 
 import pytest
 
-from project_context.engine import Engine
-
 
 @pytest.mark.skipif(
     os.environ.get("PROJECT_CONTEXT_SCALE") != "1", reason="opt-in 100k synthetic benchmark"
 )
-def test_declared_scale_and_fifty_labeled_queries(tmp_path):
-    engine = Engine(tmp_path / "registry")
+def test_declared_scale_and_fifty_labeled_queries(tmp_path, engine):
     ids = []
     for i in range(100):
         root = tmp_path / f"project{i}"

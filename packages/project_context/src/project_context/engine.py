@@ -1,10 +1,11 @@
 """Canonical JSON-compatible facade shared by CLI, MCP and native hooks."""
 
 import json
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import ingest, knowledge, prompts, retrieval, storage
+from . import ingest, storage
 from .identity import Identity
 
 if TYPE_CHECKING:
@@ -12,6 +13,9 @@ if TYPE_CHECKING:
 
 
 class Engine(Identity):
+    # The memory stack (retrieval, prompts, knowledge) is imported inside the methods that use
+    # it, so a hook that only needs the guards and the reuse gate never loads it.
+
     # Active space (spec §4.6). None = unfiltered: tests, admin commands, and hooks while no
     # walls exist (then every project is personal anyway).
     space: "Space | None" = None
@@ -25,14 +29,25 @@ class Engine(Identity):
         everything = super().projects()
         if self.space is None:
             return everything
+        from . import retrieval
+
         allowed = retrieval.space_projects(self, self.space, everything)
         return [project for project in everything if project["project_id"] in allowed]
 
     def admit_root(self, root: Path) -> None:
         # Never enroll (write into) a folder of another space, including the main checkout
         # of a linked worktree that sits in this one.
+        from . import retrieval
+
         if not retrieval.in_space(self.space, root):
             raise ValueError("Project root is outside the active space")
+        # Personal people files and notes never travel into a company folder silently
+        # (review 9, I2): a moved repo carrying them is refused until they are moved out.
+        from .spaces import company_notes_refusal
+
+        refusal = company_notes_refusal(root)
+        if refusal:
+            raise ValueError(refusal)
 
     def register(self, root: Path, name: str | None = None) -> dict[str, Any]:
         result = super().register(root, name)
@@ -41,6 +56,28 @@ class Engine(Identity):
 
     def connect(self, project_id: str):
         return storage.connect(self.project_root(project_id))
+
+    def caller_resolve(
+        self,
+        client: str,
+        session_id: str,
+        explicit_ref: str | None = None,
+        workspace_roots: list[str | Path] | None = None,
+        may_bind: bool = True,
+    ) -> dict[str, Any]:
+        """resolve_project for the MCP tool and the CLI, whose caller names the roots.
+
+        Only the session folder moves a chat (ADR 0014). The MCP server's folder
+        (CLAUDE_PROJECT_DIR, else its cwd, both fixed when the client starts it) stands in for
+        the session folder: roots other than that folder are answered with the non-binding
+        resolve and move nothing; no roots (an explicit reference, or the stored binding)
+        binds as before. The CLI passes may_bind=False: its folder is whatever an agent `cd`s
+        into, so it never binds (`project-context bind` is the explicit verb; review 9, M3).
+        """
+        here = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve()
+        roots = [Path(root).expanduser().resolve() for root in workspace_roots or []]
+        bind = may_bind and all(root == here for root in roots)
+        return self.resolve_project(client, session_id, explicit_ref, workspace_roots, bind=bind)
 
     def record_session_scope(
         self,
@@ -96,11 +133,15 @@ class Engine(Identity):
         filters: dict[str, Any] | None = None,
         budget_tokens: int = 2000,
     ) -> dict[str, Any]:
+        from . import retrieval
+
         return retrieval.search_context(self, project_id, query, filters, budget_tokens)
 
     def fetch_evidence(
         self, project_id: str, event_ids: list[str], budget_tokens: int = 2000
     ) -> dict[str, Any]:
+        from . import retrieval
+
         return retrieval.fetch_evidence(self, project_id, event_ids, budget_tokens)
 
     def prepare_prompt(
@@ -113,6 +154,8 @@ class Engine(Identity):
         prompt: str,
         budget_tokens: int = 2000,
     ) -> dict[str, Any]:
+        from . import prompts
+
         return prompts.prepare_prompt(
             self, project_id, client, session_id, turn_id, prompt_revision, prompt, budget_tokens
         )
@@ -125,6 +168,8 @@ class Engine(Identity):
         status: str = "proposed",
         **kwargs: Any,
     ) -> dict[str, Any]:
+        from . import knowledge
+
         return knowledge.record_decision(
             self, project_id, title, source_event_ids, status, **kwargs
         )
@@ -138,6 +183,8 @@ class Engine(Identity):
         status: str = "proposed",
         **kwargs: Any,
     ) -> dict[str, Any]:
+        from . import knowledge
+
         return knowledge.record_record(
             self, project_id, kind, title, source_event_ids, status, **kwargs
         )
@@ -151,6 +198,8 @@ class Engine(Identity):
         source_id: str,
         aliases: list[str] | None = None,
     ) -> dict[str, Any]:
+        from . import knowledge
+
         return knowledge.record_entity(self, project_id, kind, name, source, source_id, aliases)
 
     def get_project_status(self, project_id: str) -> dict[str, Any]:
@@ -211,36 +260,10 @@ def store_status(db: Any, root: Path, project_id: str) -> dict[str, Any]:
     for table in ("events", "records", "jobs", "retrievals"):
         result[table] = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
     result.update(projection_state(db))
-    policy = db.execute("SELECT value FROM metadata WHERE key='processing_policy'").fetchone()
-    result["processing_policy"] = (
-        json.loads(policy[0]) if policy else {"enabled": False, "provider": None}
-    )
-    result["cloud_enabled"] = bool(result["processing_policy"].get("enabled"))
     result["jobs_by_status"] = {
         row[0]: row[1] for row in db.execute("SELECT status,COUNT(*) FROM jobs GROUP BY status")
     }
-    result["source_sync"] = [
-        dict(row)
-        for row in db.execute(
-            "SELECT source_id,earliest,latest,last_success,error,status FROM sync_state"
-        )
-    ]
     result["latest_capture_at"] = db.execute("SELECT MAX(captured_at) FROM events").fetchone()[0]
-    result["processing_spent_microunits"] = 0
-    result["processing_reserved_microunits"] = 0
-    result["processing_runs_by_status"] = {}
-    if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='processing_runs'"
-    ).fetchone():
-        totals = db.execute(
-            "SELECT COALESCE(SUM(cost_microunits),0),COALESCE(SUM(CASE WHEN cost_microunits IS NULL THEN reserved_microunits ELSE 0 END),0) FROM processing_runs"
-        ).fetchone()
-        result["processing_spent_microunits"] = totals[0]
-        result["processing_reserved_microunits"] = totals[1]
-        result["processing_runs_by_status"] = {
-            row[0]: row[1]
-            for row in db.execute("SELECT status,COUNT(*) FROM processing_runs GROUP BY status")
-        }
     result.update(context_graph_state(root, result["revision"]))
     return result
 

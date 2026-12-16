@@ -1,4 +1,5 @@
 import json
+import os
 import random
 import subprocess
 import time
@@ -6,8 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from project_context import storage, verify_gate
-from project_context.engine import Engine
+from project_context import cli, git_tools, storage, verify_gate
 
 
 def git(root, *args):
@@ -15,7 +15,7 @@ def git(root, *args):
 
 
 @pytest.fixture
-def repo(tmp_path):
+def repo(tmp_path, engine):
     root = tmp_path / "repo"
     (root / "src").mkdir(parents=True)
     (root / "tests").mkdir()
@@ -27,7 +27,6 @@ def repo(tmp_path):
     git(root, "init", "-q")
     git(root, "-c", "user.email=t@e.st", "-c", "user.name=t", "add", ".")
     git(root, "-c", "user.email=t@e.st", "-c", "user.name=t", "commit", "-qm", "init")
-    engine = Engine(tmp_path / "registry")
     project = engine.register(root)["project_id"]
     return engine, project, root
 
@@ -521,8 +520,7 @@ def test_no_command_reminds_once(repo):
     assert stop(engine, project) == {}
 
 
-def test_non_git_folder_is_ignored(tmp_path):
-    engine = Engine(tmp_path / "registry")
+def test_non_git_folder_is_ignored(tmp_path, engine):
     folder = tmp_path / "plain"
     folder.mkdir()
     project = engine.register(folder)["project_id"]
@@ -558,8 +556,6 @@ def test_detect_command(tmp_path, files, expected):
 
 
 def test_cli_verify_command_round_trip(repo, capsys):
-    from project_context import cli
-
     engine, project, _root = repo
     registry = ["--registry", str(engine.registry_dir)]
     assert cli.main(registry + ["verify-command", project, "make check", "--timeout", "90"]) == 0
@@ -572,7 +568,7 @@ def test_cli_verify_command_round_trip(repo, capsys):
     assert json.loads(capsys.readouterr().out)["source"] == "detected"
 
 
-def test_check_runs_in_project_root_inside_git_toplevel(tmp_path, monkeypatch):
+def test_check_runs_in_project_root_inside_git_toplevel(tmp_path, engine, monkeypatch):
     top = tmp_path / "mono"
     pkg = top / "pkg"
     pkg.mkdir(parents=True)
@@ -580,7 +576,6 @@ def test_check_runs_in_project_root_inside_git_toplevel(tmp_path, monkeypatch):
     git(top, "init", "-q")
     git(top, "-c", "user.email=t@e.st", "-c", "user.name=t", "add", ".")
     git(top, "-c", "user.email=t@e.st", "-c", "user.name=t", "commit", "-qm", "init")
-    engine = Engine(tmp_path / "registry")
     project = engine.register(top)["project_id"]
     # register() normalises to the git root; a stored subdirectory root must still be honoured.
     monkeypatch.setattr(engine, "connect", lambda _project: storage.connect(top))
@@ -593,14 +588,13 @@ def test_check_runs_in_project_root_inside_git_toplevel(tmp_path, monkeypatch):
     assert (pkg / "ran_here.txt").exists() and not (top / "ran_here.txt").exists()
 
 
-def test_session_outside_project_skips_with_message(tmp_path):
+def test_session_outside_project_skips_with_message(tmp_path, engine):
     top = tmp_path / "other"
     top.mkdir()
     (top / "a.py").write_text("x = 0\n")
     git(top, "init", "-q")
     git(top, "-c", "user.email=t@e.st", "-c", "user.name=t", "add", ".")
     git(top, "-c", "user.email=t@e.st", "-c", "user.name=t", "commit", "-qm", "init")
-    engine = Engine(tmp_path / "registry")
     folder = tmp_path / "proj"
     folder.mkdir()
     project = engine.register(folder)["project_id"]
@@ -616,8 +610,6 @@ SECRET = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
 
 
 def test_command_secret_is_redacted_everywhere_but_still_runs(repo, capsys):
-    from project_context import cli
-
     engine, project, root = repo
     command = f"API_TOKEN={SECRET} sh -c 'exit 1'"
     registry = ["--registry", str(engine.registry_dir)]
@@ -634,7 +626,7 @@ def test_command_secret_is_redacted_everywhere_but_still_runs(repo, capsys):
 
 
 @pytest.mark.parametrize("nested", [False, True])
-def test_linked_worktree_session_runs_check_in_worktree(tmp_path, nested):
+def test_linked_worktree_session_runs_check_in_worktree(tmp_path, engine, nested):
     main = tmp_path / "main"
     main.mkdir()
     (main / "a.py").write_text("x = 0\n")
@@ -643,7 +635,6 @@ def test_linked_worktree_session_runs_check_in_worktree(tmp_path, nested):
     git(main, "-c", "user.email=t@e.st", "-c", "user.name=t", "commit", "-qm", "init")
     tree = (main / ".claude" / "worktrees" / "w") if nested else tmp_path / "w"
     git(main, "worktree", "add", "-q", "-b", "wt", str(tree))
-    engine = Engine(tmp_path / "registry")
     project = engine.register(tree)["project_id"]
     assert engine.project_root(project) == main.resolve()
     verify_gate.command_config(engine, project, "touch ran_here.txt", None, False)
@@ -668,8 +659,6 @@ def test_check_output_secret_is_redacted(repo):
 
 
 def test_shared_git_toplevel_helper(repo, tmp_path):
-    from project_context import git_tools
-
     _engine, _project, root = repo
     assert git_tools.toplevel(root / "src") == root.resolve()
     plain = tmp_path / "plain-folder"
@@ -697,8 +686,6 @@ def test_stored_timeout_is_capped_at_the_stop_budget_for_every_client(repo, monk
 
 
 def test_timeout_above_the_stop_budget_is_rejected(repo, capsys):
-    from project_context import cli
-
     engine, project, _root = repo
     with pytest.raises(ValueError, match="300"):
         verify_gate.command_config(engine, project, "make check", 301, False)
@@ -717,9 +704,6 @@ def test_blank_command_is_rejected(repo, blank):
 
 
 def test_timeout_kills_the_whole_process_tree_and_decodes_output(tmp_path):
-    import os
-    import time
-
     pid_file = tmp_path / "child.pid"
     command = f"sleep 30 & echo $! > {pid_file}; echo started-line; echo second-line; wait"
     code, output, _duration = verify_gate._run(command, tmp_path, 1)
@@ -819,8 +803,7 @@ def test_turn_snapshot_records_head_and_is_a_copy(repo):
     assert verify_gate.turn_snapshot(engine, project, "claude-code", "s")["blocks"] == 0
 
 
-def test_turn_snapshot_is_none_outside_git(tmp_path):
-    engine = Engine(tmp_path / "registry")
+def test_turn_snapshot_is_none_outside_git(tmp_path, engine):
     plain = tmp_path / "plain"
     plain.mkdir()
     project = engine.register(plain)["project_id"]

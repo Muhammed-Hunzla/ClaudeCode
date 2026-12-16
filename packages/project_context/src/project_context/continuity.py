@@ -19,9 +19,9 @@ from pathlib import Path
 from typing import Any
 
 from . import changelog_format, git_tools, session_log, storage, verify_gate
-from .fs_safety import inside
-from .ingest import clip_text, keyed, redact_secrets
-from .models import CARD_START, RECORD_CONTINUATION, call_optional, load_module
+from .fs_safety import file_sha256, inside
+from .ingest import clip_text, keyed, redact_secrets, session_key
+from .models import CARD_START, RECORD_CONTINUATION, call_optional
 
 HEADINGS = ("Goal", "Done", "In flight", "Next step", "Exact commands", "Open questions")
 HEADER_MARK = "<!-- resume note: the project-context hook writes this header; edit the body -->"
@@ -30,6 +30,7 @@ _HEADER = re.compile(
     r"Client: (?P<client>\S+) · Session: (?P<session>.+)$"
 )
 _GIT_TIMEOUT = 3  # these run on the hook path
+_MEMORY_IGNORE = ".project-memory/"  # info/exclude line for worktree resume notes
 RECORD_CHECK_SKIPPED = "Record check skipped: git did not answer in time."
 
 
@@ -141,18 +142,18 @@ def write_safely(path: Path, root: Path, text: str, replace: bool) -> bool:
 
 def _hash(path: Path) -> str | None:
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        return file_sha256(path)
     except OSError:
         return None
 
 
 def _key(client: str, session: str) -> str:
     # A secret-bearing session id never reaches sync_state (same keying as verify_gate).
-    return f"continuity:{keyed(client)}:{keyed(session)}"
+    return session_key("continuity", client, session)
 
 
 def _started_key(client: str, session: str) -> str:
-    return f"continuity-started:{keyed(client)}:{keyed(session)}"
+    return session_key("continuity-started", client, session)
 
 
 def turn_state(engine: Any, project: str, client: str, session: str) -> dict[str, Any] | None:
@@ -205,10 +206,21 @@ def _begin_turn(engine: Any, project: str, client: str, session: str, cwd: str |
     branch = (
         git_tools.branch_label(root, timeout=_GIT_TIMEOUT, known_repo=True) if root else "no-git"
     )
-    note = resume_path(project_root, branch)
-    safe = inside(note, project_root)
+    main_note = resume_path(project_root, branch)
+    # A linked worktree keeps its own copy (a worktree session may not write the main checkout);
+    # save_note copies it back to the main note, which is the one other sessions read.
+    linked = checkout is not None and root is not None and checkout != project_root
+    note_root = checkout if linked and checkout is not None else project_root
+    note = resume_path(note_root, branch)
+    safe = inside(note, note_root)
+    if linked and root is not None:
+        _exclude_memory(root)
+        if safe and not note.exists() and inside(main_note, project_root):
+            seed = None if main_note.is_symlink() else _read(main_note)
+            if seed is not None:
+                write_safely(note, note_root, seed, replace=False)
     if root is not None:
-        create_note(note, project_root)
+        create_note(note, note_root)
     with engine.connect(project) as db:
         started = storage.load_state(db, _started_key(client, session), tolerant=True) or {}
         started_at = started.get("started") or _stamp()
@@ -222,6 +234,8 @@ def _begin_turn(engine: Any, project: str, client: str, session: str, cwd: str |
             "root": str(root) if root else None,
             "branch": branch,
             "path": str(note) if safe else None,
+            "note_root": str(note_root),
+            "main_path": str(main_note) if linked and inside(main_note, project_root) else None,
             "note_hash": _hash(note) if safe else None,
             "started": started_at,
             "blocks": 0,
@@ -232,6 +246,38 @@ def _begin_turn(engine: Any, project: str, client: str, session: str, cwd: str |
 
 HISTORY_KEEP = 5
 _LOCK_WAIT = 2.0  # seconds to wait for another session's save before giving up
+
+
+def _exclude_memory(top: Path) -> None:
+    """Keep worktree memory folders out of git through the repository's shared info/exclude
+    (never a tracked file: a branch's .gitignore may not name the folder)."""
+    common = git_tools.common_dir(top, timeout=_GIT_TIMEOUT)
+    if common is None:
+        return
+    exclude = common / "info" / "exclude"
+    if exclude.is_symlink():
+        return
+    existing = _read(exclude) if exclude.exists() else ""
+    if existing is None or _MEMORY_IGNORE in existing.splitlines():
+        return
+    with contextlib.suppress(OSError):
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a", encoding="utf-8") as handle:
+            handle.write(("\n" if existing and not existing.endswith("\n") else "") + _MEMORY_IGNORE + "\n")
+
+
+def _copy_back(state: dict[str, Any], text: str, main_root: Path) -> str | None:
+    """Copy a saved worktree note to the main checkout's note; a notice when it could not."""
+    if not state.get("main_path"):
+        return None
+    main = Path(state["main_path"])
+    if inside(main.parent, main_root) and not main.parent.is_symlink():
+        with contextlib.suppress(OSError):
+            main.parent.mkdir(parents=True, exist_ok=True)  # the lock file lives there
+    with _locked(main, main_root) as held:
+        if held and write_safely(main, main_root, text, replace=True):
+            return None
+    return f"Resume note saved in the worktree but not copied to {main}; it will retry."
 
 
 def _tag(session: str) -> str:
@@ -419,10 +465,15 @@ def save_note(
         project_root = Path(engine.project_root(project)).resolve()
     except (OSError, ValueError):
         return False, None
-    with _locked(path, project_root) as held:
+    note_root = Path(state["note_root"]) if state.get("note_root") else project_root
+    with _locked(path, note_root) as held:
         if not held:
             return False, "Resume note not saved: another session is saving it; it will retry."
-        return _save_locked(engine, project, client, session, state, path, project_root)
+        updated, notice = _save_locked(engine, project, client, session, state, path, note_root)
+    if updated:  # a worktree note also goes to the main checkout's note (outside the lock)
+        copied = _copy_back(state, _read(path) or "", project_root)
+        notice = " ".join(part for part in (notice, copied) if part) or None
+    return updated, notice
 
 
 def _save_locked(
@@ -684,7 +735,9 @@ def own_profile_allowed(engine: Any, project: str, client: str, session: str) ->
             return True
         if session_log.sealed(pin):
             return False
-        own = load_module("spaces").space_for_path(engine.project_root(project))
+        from . import spaces
+
+        own = spaces.space_for_path(engine.project_root(project))
         return str(own.id) == str(pin.id)
     except Exception:  # noqa: BLE001 - unknown pin or space: show no profile
         return False
@@ -734,7 +787,9 @@ def _card_lines(engine: Any, project: str, client: str, session: str, source: st
     lines = [f"{_card_title(source)} · space {redact_secrets(space)} · branch {branch}"]
     with contextlib.suppress(Exception):  # an unreadable pin already shows as space unknown
         pin = session_log.pinned(engine, project, client, session)
-        cabinet = load_module("spaces").cabinet_notice(pin, client)
+        from . import spaces
+
+        cabinet = spaces.cabinet_notice(pin, client)
         if cabinet:
             lines.append("Note: " + cabinet + ".")
     header, body = split_note(_card_note(path, root))

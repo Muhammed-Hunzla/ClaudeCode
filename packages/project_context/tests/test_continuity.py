@@ -1,6 +1,8 @@
 import fcntl
 import hashlib
+import importlib
 import os
+import re
 import subprocess
 import sys
 import types
@@ -8,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import project_context
 from project_context import (
     changelog_format,
     continuity,
@@ -163,8 +166,7 @@ def test_detached_head_note_is_keyed_by_sha(git_project, git):
     assert continuity.resume_path(root, f"detached-{sha}").is_file()
 
 
-def test_no_git_keeps_a_snapshot_but_writes_no_note(tmp_path):
-    engine = Engine(tmp_path / "registry")
+def test_no_git_keeps_a_snapshot_but_writes_no_note(tmp_path, engine):
     plain = tmp_path / "plain"
     plain.mkdir()
     project = engine.register(plain)["project_id"]
@@ -300,17 +302,83 @@ def test_linked_worktree_uses_its_own_branch_in_the_project_notes(git_project, g
     git(root, "worktree", "add", "-q", "-b", "wt-branch", str(wt))
     begin(engine, project, wt)
     assert state(engine, project)["branch"] == "wt-branch"
-    assert continuity.resume_path(root, "wt-branch").is_file()
+    # The worktree holds the session's copy; the main note appears when it is first saved.
+    assert continuity.resume_path(wt, "wt-branch").is_file()
+    assert state(engine, project)["main_path"] == str(continuity.resume_path(root, "wt-branch"))
 
 
-def test_project_nested_in_a_larger_repository_uses_its_own_branch(tmp_path, git):
+def _worktree(git, root, tmp_path, branch="wt-branch"):
+    wt = (tmp_path / "wt").resolve()
+    git(root, "worktree", "add", "-q", "-b", branch, str(wt))
+    return wt
+
+
+def test_worktree_session_keeps_its_note_in_the_worktree_seeded_from_main(
+    git_project, git, tmp_path, write_resume
+):
+    engine, root, project = git_project
+    wt = _worktree(git, root, tmp_path)
+    write_resume(root, goal="earlier plan", branch="wt-branch")  # an earlier session's note
+    begin(engine, project, wt)
+    note = continuity.resume_path(wt, "wt-branch")
+    assert state(engine, project)["path"] == str(note)
+    assert "earlier plan" in note.read_text()  # the worktree copy starts from the main note
+
+
+def test_worktree_note_saves_and_copies_back_to_the_main_checkout(
+    git_project, git, tmp_path, write_resume
+):
+    engine, root, project = git_project
+    wt = _worktree(git, root, tmp_path)
+    begin(engine, project, wt)
+    write_resume(wt, goal="worktree plan", branch="wt-branch")
+    assert save(engine, project) == (True, None)
+    main = continuity.resume_path(root, "wt-branch")
+    assert main.read_text() == continuity.resume_path(wt, "wt-branch").read_text()
+    header, body = continuity.split_note(main.read_text())
+    assert header["branch"] == "wt-branch" and "worktree plan" in body
+
+
+def test_worktree_stop_check_asks_for_the_worktree_note(git_project, git, tmp_path, write_resume):
+    engine, root, project = git_project
+    wt = _worktree(git, root, tmp_path)
+    begin(engine, project, wt)
+    (wt / "src" / "a.py").write_text("x = 2\n")
+    verdict = stop(engine, project)
+    assert str(continuity.resume_path(wt, "wt-branch")) in verdict["reason"]
+    assert str(root) + "/.project-memory" not in verdict["reason"]
+    write_resume(wt, goal="done in worktree", branch="wt-branch")
+    assert stop(engine, project).get("decision") != "block"
+    assert "done in worktree" in continuity.resume_path(root, "wt-branch").read_text()
+
+
+def test_worktree_note_stays_out_of_git_even_without_an_ignore_line(git_project, git, tmp_path):
+    engine, root, project = git_project
+    wt = _worktree(git, root, tmp_path)
+    (wt / ".gitignore").write_text("")  # this branch's .gitignore lacks the memory folder
+    git(wt, "commit", "-qam", "drop ignore")
+    begin(engine, project, wt)
+    assert continuity.resume_path(wt, "wt-branch").is_file()
+    status = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=wt, capture_output=True, text=True, check=True
+    )
+    assert ".project-memory" not in status.stdout
+    assert (wt / ".gitignore").read_text() == ""  # tracked files are never edited
+
+
+def test_main_checkout_session_keeps_the_note_at_the_project_root(git_project):
+    engine, root, project = git_project
+    begin(engine, project, root)
+    assert state(engine, project)["path"] == str(continuity.resume_path(root, "main"))
+
+
+def test_project_nested_in_a_larger_repository_uses_its_own_branch(tmp_path, engine, git):
     big = (tmp_path / "big").resolve()
     (big / "sub").mkdir(parents=True)
     (big / "sub" / "f").write_text("x")
     git(big, "init", "-q", "-b", "trunk")
     git(big, "add", ".")
     git(big, "commit", "-qm", "i")
-    engine = Engine(tmp_path / "registry")
     project = engine.register(big / "sub")["project_id"]
     # register() resolves a subdirectory to the repository's main checkout, so notes live there.
     assert engine.project_root(project) == big
@@ -861,8 +929,7 @@ def test_without_a_passing_check_no_changelog_line_is_required(git_project, writ
     assert stop(engine, project) == {}
 
 
-def test_record_check_is_skipped_without_git(tmp_path):
-    engine = Engine(tmp_path / "registry")
+def test_record_check_is_skipped_without_git(tmp_path, engine):
     plain = tmp_path / "plain"
     plain.mkdir()
     project = engine.register(plain)["project_id"]
@@ -1008,8 +1075,6 @@ def fake_key():
 
 
 def whole_markers_only(text):
-    import re
-
     return text.count("[REDACTED") == len(re.findall(r"\[REDACTED(?::[a-z-]+)?\]", text))
 
 
@@ -1277,13 +1342,11 @@ def extra_parts(tmp_path, monkeypatch):
     """Let a test add a `project_context.health` module file that the import finds.
 
     The folder goes first on the package path, so its file shadows the real health module."""
-    import project_context
 
     folder = tmp_path / "extra"
     folder.mkdir()
     monkeypatch.setattr(project_context, "__path__", [str(folder), *project_context.__path__])
     monkeypatch.delitem(sys.modules, "project_context.health", raising=False)
-    import importlib
 
     importlib.invalidate_caches()
     yield folder
@@ -1310,13 +1373,14 @@ def test_a_module_that_fails_to_import_is_a_visible_line(
     assert "Code graph: layer overview" in text and "Profile: " in text  # the rest survives
 
 
-def test_a_missing_function_in_an_existing_module_is_skipped_silently(
+def test_a_missing_function_in_an_existing_module_is_a_visible_notice(
     git_project, fake_spaces, later_parts, monkeypatch
 ):
     engine, _, project = git_project
     monkeypatch.delattr(retrieval, "code_graph_pointer")
     text = card(engine, project, "startup")
-    assert "unavailable" not in text and "Code graph" not in text
+    assert "Code graph unavailable (AttributeError)" in text
+    assert text.startswith("SESSION CARD (startup)")
 
 
 def test_clear_and_compact_put_next_step_and_commands_before_a_long_goal(

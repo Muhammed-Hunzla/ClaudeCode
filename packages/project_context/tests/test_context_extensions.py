@@ -1,17 +1,15 @@
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
+from helpers import make_engine
 
-
-def make_engine(tmp_path):
-    from project_context.engine import Engine
-
-    root = tmp_path / "project"
-    root.mkdir()
-    engine = Engine(tmp_path / "registry")
-    project = engine.register(root)["project_id"]
-    return engine, project, root
+from project_context.context_graph import refresh_context_graph
+from project_context.engine import Engine
+from project_context.hooks import handle_hook
+from project_context.imports import import_export, import_transcript
+from project_context.routing import publish_context, select_routes
 
 
 def add(engine, project, id="m1", text="Shared header navigation approved"):
@@ -22,9 +20,6 @@ def add(engine, project, id="m1", text="Shared header navigation approved"):
 
 
 def test_router_and_separate_graph(tmp_path):
-    from project_context.context_graph import refresh_context_graph
-    from project_context.routing import publish_context, select_routes
-
     engine, project, root = make_engine(tmp_path)
     add(engine, project)
     publish_context(engine, project)
@@ -40,8 +35,6 @@ def test_router_and_separate_graph(tmp_path):
 
 
 def test_history_import_idempotent_and_skips_reasoning(tmp_path):
-    from project_context.imports import import_transcript
-
     engine, project, _root = make_engine(tmp_path)
     source = tmp_path / "history.jsonl"
     source.write_text(
@@ -74,8 +67,6 @@ def test_history_import_idempotent_and_skips_reasoning(tmp_path):
 
 
 def test_export_deleted_source_retained(tmp_path):
-    from project_context.imports import import_export
-
     engine, project, _root = make_engine(tmp_path)
     path = tmp_path / "messages.json"
     path.write_text(
@@ -97,7 +88,6 @@ def test_backup_restore(tmp_path):
     result = backup(engine, project)
     target = tmp_path / "restored"
     restore(Path(result["path"]), target)
-    import sqlite3
 
     with sqlite3.connect(target / "memory.sqlite") as conn:
         assert conn.execute("select count(*) from events").fetchone()[0] == 1
@@ -106,9 +96,6 @@ def test_backup_restore(tmp_path):
 
 
 def test_unknown_project_hook_requests_project(tmp_path):
-    from project_context.engine import Engine
-    from project_context.hooks import handle_hook
-
     result = handle_hook(
         Engine(tmp_path / "registry"),
         "codex",
@@ -123,8 +110,6 @@ def test_unknown_project_hook_requests_project(tmp_path):
 
 
 def test_prompt_hook_returns_fresh_evidence(tmp_path):
-    from project_context.hooks import handle_hook
-
     engine, project, root = make_engine(tmp_path)
     add(engine, project, text="The header color is violet")
     engine.bind_session("codex", "s", project)
@@ -169,7 +154,6 @@ def test_backup_checksum_detects_content_change(tmp_path):
 
 
 def test_restored_project_can_be_backed_up_again(tmp_path):
-    from project_context.engine import Engine
     from project_context.operations import backup, restore
 
     engine, project, _root = make_engine(tmp_path)
@@ -185,8 +169,6 @@ def test_restored_project_can_be_backed_up_again(tmp_path):
 
 
 def test_router_survives_a_topic_page_removed_by_a_concurrent_publish(tmp_path):
-    from project_context.routing import publish_context, select_routes
-
     engine, project, root = make_engine(tmp_path)
     add(engine, project)
     publish_context(engine, project)

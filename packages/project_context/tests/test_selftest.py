@@ -1,11 +1,14 @@
 import hashlib
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
 
-from project_context import cli, selftest, space_layout, tool_guard
+import pytest
+
+from project_context import cli, selftest, space_layout, tool_guard, wall_guard
 
 
 def _case(expect="deny", reason="secret", event="PreToolUse"):
@@ -77,7 +80,6 @@ def test_wall_cases_need_the_wall_message_not_any_denial():
         tool_guard.deny("Tool guard unavailable (RuntimeError); personal acme space")
     )
     assert not selftest._judge(case, 0, unavailable, 0.1).ok
-    from project_context import wall_guard
 
     wall = wall_guard.FOREIGN.format(path="/x/private.md", other="personal", own="acme")
     assert selftest._judge(case, 0, json.dumps(tool_guard.deny(wall)), 0.1).ok
@@ -165,6 +167,9 @@ def test_selftest_passes_for_both_clients(health_home):
             "malformed-input",
             "enrolled-session-start",
             "enrolled-prompt",
+            "design-block",
+            "design-reply",
+            "design-allow",
             "enrolled-post-compact",
             "enrolled-stop",
         ):
@@ -225,10 +230,6 @@ def test_setup_failure_still_returns_the_result_shape(health_home, monkeypatch, 
 
 
 def test_sigterm_and_sighup_still_remove_the_throwaway_home(health_home, monkeypatch):
-    import signal
-
-    import pytest
-
     for signum in (signal.SIGTERM, signal.SIGHUP):
         seen = []
         before = signal.getsignal(signum)

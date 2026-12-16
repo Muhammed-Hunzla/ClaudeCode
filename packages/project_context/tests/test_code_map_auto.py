@@ -1,12 +1,17 @@
-"""Code maps in auto mode: session-start checks and the after-commit refresh for Codex."""
+"""Code maps in auto mode: session-start checks and the after-commit refresh.
+
+Codex always gets the refresh here; Claude Code gets it unless the native Understand Anything
+plugin (whose own hooks refresh the map) is installed.
+"""
 
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
+from project_context import space_layout
 from project_context.code_graph import AUTO_UPDATE_PROMPT, MIN_CODE_FILES, auto_mode, commit_nudge
-from project_context.engine import Engine
 from project_context.hooks import handle_hook
 
 
@@ -38,6 +43,15 @@ def _head(root):
     return subprocess.run(
         ["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
     ).stdout.strip()
+
+
+def _native_plugin():
+    """The native Claude Code Understand Anything plugin, as Claude's plugin cache holds it."""
+    claude = space_layout.client_home("claude-code", Path.home())
+    cache = claude / space_layout.CLAUDE_PLUGIN_CACHES["understand-anything"]
+    skill = cache / "1.0.0/skills/understand/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: understand\n---\n")
 
 
 def _map(root, auto=True, built=None):
@@ -86,11 +100,19 @@ def test_current_map_in_auto_mode_needs_nothing(tmp_path):
     assert auto_mode(root, "claude-code") is None
 
 
-def test_stale_map_is_refreshed_by_codex_and_left_to_the_plugin_in_claude(tmp_path):
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+def test_stale_map_is_refreshed(tmp_path, client):
     root = _repo(tmp_path)
     _map(root, built="0" * 40)
-    assert AUTO_UPDATE_PROMPT in auto_mode(root, "codex")
+    assert AUTO_UPDATE_PROMPT in auto_mode(root, client)
+
+
+def test_stale_map_is_left_to_the_native_plugin_in_claude(tmp_path):
+    root = _repo(tmp_path)
+    _map(root, built="0" * 40)
+    _native_plugin()
     assert auto_mode(root, "claude-code") is None
+    assert AUTO_UPDATE_PROMPT in auto_mode(root, "codex")
 
 
 def test_legacy_data_folder_is_honoured(tmp_path):
@@ -106,18 +128,28 @@ def test_legacy_data_folder_is_honoured(tmp_path):
 @pytest.mark.parametrize(
     "command", ["git commit -m 'x'", "git merge main", "git cherry-pick abc", "git rebase main"]
 )
-def test_codex_commit_triggers_a_refresh(tmp_path, command):
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+def test_commit_triggers_a_refresh(tmp_path, command, client):
     root = _repo(tmp_path)
     _map(root)
-    assert AUTO_UPDATE_PROMPT in commit_nudge(root, "codex", command)
+    assert AUTO_UPDATE_PROMPT in commit_nudge(root, client, command)
+
+
+def test_claude_commit_is_left_to_the_native_plugin(tmp_path):
+    root = _repo(tmp_path)
+    _map(root)
+    _native_plugin()
+    assert commit_nudge(root, "claude-code", "git commit -m x") is None
+    assert AUTO_UPDATE_PROMPT in commit_nudge(root, "codex", "git commit -m x")
 
 
 @pytest.mark.parametrize(
     "client, command, auto",
     [
         ("codex", "git status", True),
-        ("claude-code", "git commit -m x", True),
+        ("claude-code", "git status", True),
         ("codex", "git commit -m x", False),
+        ("claude-code", "git commit -m x", False),
     ],
 )
 def test_no_refresh_otherwise(tmp_path, client, command, auto):
@@ -134,29 +166,42 @@ def test_no_refresh_without_a_map(tmp_path):
 # ---------------------------------------------------------------- through the hooks
 
 
-def test_codex_post_commit_hook_returns_the_refresh(tmp_path):
+@pytest.mark.parametrize("client, tool", [("codex", "shell"), ("claude-code", "Bash")])
+def test_post_commit_hook_returns_the_refresh(tmp_path, engine, client, tool):
     root = _repo(tmp_path)
     _map(root)
-    engine = Engine(tmp_path / "registry")
     engine.register(root)
-    out = handle_hook(
-        engine,
-        "codex",
-        {
-            "hook_event_name": "PostToolUse",
-            "session_id": "s",
-            "cwd": str(root),
-            "tool_name": "shell",
-            "tool_input": {"command": "git commit -m 'feature'"},
-            "tool_response": "ok",
-        },
-    )
+    payload = {
+        "hook_event_name": "PostToolUse",
+        "session_id": "s",
+        "cwd": str(root),
+        "tool_name": tool,
+        "tool_input": {"command": "git commit -m 'feature'"},
+        "tool_response": "ok",
+    }
+    out = handle_hook(engine, client, payload)
     assert AUTO_UPDATE_PROMPT in out["hookSpecificOutput"]["additionalContext"]
 
 
-def test_session_card_carries_the_auto_mode_line(tmp_path):
+def test_claude_post_commit_hook_stays_quiet_with_the_native_plugin(tmp_path, engine):
     root = _repo(tmp_path)
-    engine = Engine(tmp_path / "registry")
+    _map(root)
+    engine.register(root)
+    _native_plugin()
+    payload = {
+        "hook_event_name": "PostToolUse",
+        "session_id": "s",
+        "cwd": str(root),
+        "tool_name": "Bash",
+        "tool_input": {"command": "git commit -m 'feature'"},
+        "tool_response": "ok",
+    }
+    out = handle_hook(engine, "claude-code", payload) or {}
+    assert AUTO_UPDATE_PROMPT not in json.dumps(out)
+
+
+def test_session_card_carries_the_auto_mode_line(tmp_path, engine):
+    root = _repo(tmp_path)
     engine.register(root)
     payload = {"hook_event_name": "SessionStart", "session_id": "s", "cwd": str(root)}
     out = handle_hook(engine, "codex", dict(payload, source="startup"))

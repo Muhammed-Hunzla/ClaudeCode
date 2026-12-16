@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from . import storage
+from .models import HOST_INJECTED_PREFIXES
 
 
 def _text(content: Any) -> str:
@@ -27,15 +28,6 @@ def _text(content: Any) -> str:
 # Claude Code rows the user did not type: injected skill/command text, compaction
 # summaries and subagent (sidechain) conversations.
 _NOT_USER_AUTHORED = ("isMeta", "isCompactSummary", "isSidechain")
-# Codex injects host context as role=user messages, recognisable only by their opening
-# heading or tag. File-attachment wrappers and question-card replies are user-authored
-# and deliberately absent from this list.
-_HOST_INJECTED_PREFIXES = (
-    "# AGENTS.md instructions",
-    "<environment_context>",
-    "<hook_prompt",
-    "<external_codex_apps_open_page>",
-)
 
 
 def _visible_message(*containers: Any) -> bool:
@@ -46,7 +38,7 @@ def _visible_message(*containers: Any) -> bool:
         if any(container.get(flag) is True for flag in _NOT_USER_AUTHORED):
             return False
         if container.get("role") == "user" and (
-            _text(container.get("content")).lstrip().startswith(_HOST_INJECTED_PREFIXES)
+            _text(container.get("content")).lstrip().startswith(HOST_INJECTED_PREFIXES)
         ):
             return False
         if any(str(container.get(key, "")).lower() in hidden for key in ("role", "type")):

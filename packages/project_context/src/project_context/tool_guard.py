@@ -88,7 +88,7 @@ def check(
         if malformed_input(payload):  # a string input would read as {} below (fail closed)
             return deny(MALFORMED)
         too_long = oversized_command(payload, MAX_SHELL_COMMAND)
-        if too_long:  # before any parsing (Task 15 fix round 2)
+        if too_long:  # before any parsing
             return deny(TOO_LONG.format(why=too_long))
         reason = (
             secret_guard.check_tool_call(payload)

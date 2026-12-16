@@ -22,6 +22,7 @@ from typing import Any
 from . import git_tools
 from .docs_index import REFRESH_SECONDS, Chunk, read_vetted, sync_source
 from .fs_safety import inside, is_secret_path
+from .models import read_json_object
 from .retrieval import LOCATOR_BYTES, clip
 
 GRAPH_FILES = (".ua/knowledge-graph.json", ".understand-anything/knowledge-graph.json")
@@ -277,7 +278,7 @@ def _overview_of(root: Path, path: Path) -> str | None:
         built = _text(project.get("gitCommitHash"), 64) if isinstance(project, dict) else ""
         if _HEX_HASH.fullmatch(built):
             text += f" · built {built[:7]}"
-            head = git_tools.head_sha(root, timeout=2)  # P4 Task 30: the one HEAD helper
+            head = git_tools.head_sha(root, timeout=2)
             if head and not head.startswith(built):
                 text += f" · HEAD {head[:7]}: stale, {REFRESH_HINT}"
         return clip(text, OVERVIEW_CHARS)
@@ -288,7 +289,8 @@ def _overview_of(root: Path, path: Path) -> str | None:
 # ---------------------------------------------------------------- auto mode (session start, commits)
 # Code maps run in auto mode in every code project (both clients): built once on the first
 # session, then refreshed incrementally after commits by Understand Anything's own updater.
-# Claude Code gets the refresh from the plugin's hooks; Codex gets the same instruction here.
+# Claude Code with the native plugin gets the refresh from the plugin's hooks; Codex, and Claude
+# Code without the plugin, get the same instruction here.
 AUTO_UPDATE_PROMPT = "~/.understand-anything-plugin/hooks/auto-update-prompt.md"
 MIN_CODE_FILES = 5
 CODE_SUFFIXES = frozenset(
@@ -385,22 +387,24 @@ def _data_dir(root: Path) -> Path:
     return legacy if legacy.is_dir() else root / GRAPH_FILES[0].split("/")[0]
 
 
-def _json(path: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
 def _auto_on(root: Path) -> bool:
-    return _json(_data_dir(root) / "config.json").get("autoUpdate") is True
+    return read_json_object(_data_dir(root) / "config.json").get("autoUpdate") is True
 
 
 def _stale(root: Path) -> bool:
-    built = _json(_data_dir(root) / "meta.json").get("gitCommitHash")
+    built = read_json_object(_data_dir(root) / "meta.json").get("gitCommitHash")
     head = git_tools.head_sha(root, timeout=2)
     return bool(head) and built != head
+
+
+def _plugin_refreshes(client: str) -> bool:
+    """True when the native Claude Code Understand Anything plugin refreshes the map itself."""
+    if client != "claude-code":
+        return False
+    from . import space_layout
+    from .spaces import client_config_dir
+
+    return space_layout.native_claude_plugin(client_config_dir(client), "understand-anything")
 
 
 def auto_mode(root: Path, client: str) -> str | None:
@@ -417,7 +421,7 @@ def auto_mode(root: Path, client: str) -> str | None:
             return BUILD_NOTICE
         if not _auto_on(root):
             return ENABLE_NOTICE
-        if client == "codex" and _stale(root):
+        if _stale(root) and not _plugin_refreshes(client):
             return REFRESH_NOTICE
         return None
     except (OSError, ValueError, RuntimeError):
@@ -425,11 +429,14 @@ def auto_mode(root: Path, client: str) -> str | None:
 
 
 def commit_nudge(root: Path, client: str, command: str) -> str | None:
-    """After a Codex commit in an auto-mode project, the refresh instruction; else None."""
+    """After a commit in an auto-mode project, the refresh instruction; else None.
+
+    None for Claude Code when the native plugin's own hooks do the refresh.
+    """
     try:
-        if client != "codex" or not _COMMIT.search(command or ""):
+        if not _COMMIT.search(command or ""):
             return None
-        if graph_file(root) is None or not _auto_on(root):
+        if graph_file(root) is None or not _auto_on(root) or _plugin_refreshes(client):
             return None
         return REFRESH_NOTICE
     except (OSError, ValueError, RuntimeError):

@@ -1,10 +1,6 @@
 import subprocess
-import sys
-import types
 
-import pytest
-
-from project_context import git_tools, models
+from project_context import git_tools
 from project_context.hooks import _record_native_scope
 
 
@@ -53,12 +49,6 @@ def test_native_scope_records_the_full_sha_when_detached(git_project, git):
         "branch": rev(root),
         "worktree": str(root),
     }
-
-
-def test_load_module_prefers_a_stub(monkeypatch):
-    stub = types.SimpleNamespace(answer=42)
-    monkeypatch.setitem(sys.modules, "project_context.zz_stub", stub)
-    assert models.load_module("zz_stub") is stub
 
 
 def test_branch_label_known_repo_skips_the_toplevel_check(git_project, monkeypatch):
@@ -113,9 +103,3 @@ def test_checkout_dir_returns_none_when_git_times_out(git_project, git, tmp_path
     monkeypatch.setattr(subprocess, "run", slow)
     assert git_tools.common_dir(root, timeout=1) is None
     assert git_tools.checkout_dir(root, wt, timeout=1) is None
-
-
-def test_load_module_reports_missing_modules(monkeypatch):
-    monkeypatch.setitem(sys.modules, "project_context.zz_absent", None)
-    with pytest.raises(ImportError):
-        models.load_module("zz_absent")

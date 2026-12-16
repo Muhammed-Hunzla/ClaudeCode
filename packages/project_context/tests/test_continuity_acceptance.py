@@ -118,9 +118,10 @@ def test_history_keeps_five_versions_through_the_hook(
 @pytest.mark.parametrize("client", CLIENTS)
 def test_daily_note_regenerates_every_turn(git_project, fake_spaces, quiet, write_resume, client):
     engine, root, _ = git_project
-    space, _ = fake_spaces
+    space, spaces = fake_spaces
     event(engine, root, client, "SessionStart", source="startup")
-    daily = space.daily_dir / f"{datetime.now(UTC).date().isoformat()}.md"
+    # A personal daily note is the repo's own (ADR 0015).
+    daily = spaces.notes_space(space, root).daily_dir / f"{datetime.now(UTC).date().isoformat()}.md"
     turn(engine, root, client, 2, write_resume, extra={"Done": "- first piece"})
     assert daily.read_text().count(f"· {client} ·") == 1
     turn(engine, root, client, 3, write_resume, extra={"Done": "- second piece"})

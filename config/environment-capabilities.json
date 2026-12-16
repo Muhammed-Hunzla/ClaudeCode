@@ -1,326 +1,8 @@
 {
   "schema_version": 1,
   "parity_complete": false,
+  "derived": "Rule, skill and template entries are generated from home/rules, home/skills and templates by capability_manifest() in scripts/install-environment.py. List here only what cannot be derived; an entry with a derived id overrides the generated one.",
   "capabilities": [
-    {
-      "id": "rule.claude-mem",
-      "source": "home/rules/claude-mem.md",
-      "behavior": "Canonical claude-mem working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.code-quality",
-      "source": "home/rules/code-quality.md",
-      "behavior": "Canonical code-quality working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.documentation",
-      "source": "home/rules/documentation.md",
-      "behavior": "Canonical documentation working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.git-workflow",
-      "source": "home/rules/git-workflow.md",
-      "behavior": "Canonical git-workflow working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.premium-design",
-      "source": "home/rules/premium-design.md",
-      "behavior": "Canonical premium-design working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.principles",
-      "source": "home/rules/principles.md",
-      "behavior": "Canonical working principles, context budget and report format",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.project-context",
-      "source": "home/rules/project-context.md",
-      "behavior": "Canonical project-context working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.project-onboarding",
-      "source": "home/rules/project-onboarding.md",
-      "behavior": "Canonical project-onboarding working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.repo-hygiene",
-      "source": "home/rules/repo-hygiene.md",
-      "behavior": "Canonical repo-hygiene working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.reusability",
-      "source": "home/rules/reusability.md",
-      "behavior": "Canonical reusability working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.secrets",
-      "source": "home/rules/secrets.md",
-      "behavior": "Canonical secrets working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.spec-first",
-      "source": "home/rules/spec-first.md",
-      "behavior": "Canonical spec-first working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.superpowers",
-      "source": "home/rules/superpowers.md",
-      "behavior": "Canonical superpowers working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.tooling",
-      "source": "home/rules/tooling.md",
-      "behavior": "Canonical tooling working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.understand-anything",
-      "source": "home/rules/understand-anything.md",
-      "behavior": "Canonical understand-anything working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.verification",
-      "source": "home/rules/verification.md",
-      "behavior": "Canonical verification working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "rule.workflow",
-      "source": "home/rules/workflow.md",
-      "behavior": "Canonical workflow working policy",
-      "required": true,
-      "clients": {
-        "claude-code": "native rules link",
-        "codex": "managed absolute-path instruction router"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "skill.bootstrap",
-      "source": "home/skills/bootstrap/SKILL.md",
-      "behavior": "Discoverable bootstrap workflow",
-      "required": true,
-      "clients": {
-        "claude-code": "native skill link",
-        "codex": "native skill link; existing directories are collision blockers"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "skill.debug-helper",
-      "source": "home/skills/debug-helper/SKILL.md",
-      "behavior": "Discoverable debug-helper workflow",
-      "required": true,
-      "clients": {
-        "claude-code": "native skill link",
-        "codex": "native skill link; existing directories are collision blockers"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "skill.doc-keeper",
-      "source": "home/skills/doc-keeper/SKILL.md",
-      "behavior": "Discoverable doc-keeper workflow",
-      "required": true,
-      "clients": {
-        "claude-code": "native skill link",
-        "codex": "native skill link; existing directories are collision blockers"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "skill.explain-code",
-      "source": "home/skills/explain-code/SKILL.md",
-      "behavior": "Discoverable explain-code workflow",
-      "required": true,
-      "clients": {
-        "claude-code": "native skill link",
-        "codex": "native skill link; existing directories are collision blockers"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "skill.project-context",
-      "source": "home/skills/project-context/SKILL.md",
-      "behavior": "Discoverable project-context workflow",
-      "required": true,
-      "clients": {
-        "claude-code": "native skill link",
-        "codex": "native skill link; existing directories are collision blockers"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "skill.test-writer",
-      "source": "home/skills/test-writer/SKILL.md",
-      "behavior": "Discoverable test-writer workflow",
-      "required": true,
-      "clients": {
-        "claude-code": "native skill link",
-        "codex": "native skill link; existing directories are collision blockers"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "skill.reuse-review",
-      "source": "home/skills/reuse-review/SKILL.md",
-      "behavior": "On-demand reuse procedure behind reusability.md",
-      "required": true,
-      "clients": {
-        "claude-code": "native skill link",
-        "codex": "native skill link; existing directories are collision blockers"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "skill.verify-loop",
-      "source": "home/skills/verify-loop/SKILL.md",
-      "behavior": "On-demand verification ladder behind verification.md",
-      "required": true,
-      "clients": {
-        "claude-code": "native skill link",
-        "codex": "native skill link; existing directories are collision blockers"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "skill.message-writing",
-      "source": "home/skills/message-writing/SKILL.md",
-      "behavior": "On-demand rules for every message, email, draft and reply; ships the full Communication Playbook",
-      "required": true,
-      "clients": {
-        "claude-code": "native skill link",
-        "codex": "native skill link; existing directories are collision blockers"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "skill.secrets-handling",
-      "source": "home/skills/secrets-handling/SKILL.md",
-      "behavior": "On-demand secrets procedure behind secrets.md",
-      "required": true,
-      "clients": {
-        "claude-code": "native skill link",
-        "codex": "native skill link; existing directories are collision blockers"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "skill.spec-first",
-      "source": "home/skills/spec-first/SKILL.md",
-      "behavior": "On-demand spec and confidence-gate procedure behind spec-first.md",
-      "required": true,
-      "clients": {
-        "claude-code": "native skill link",
-        "codex": "native skill link; existing directories are collision blockers"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "skill.claude-mem-coexistence",
-      "source": "home/skills/claude-mem-coexistence/SKILL.md",
-      "behavior": "On-demand Claude-Mem coexistence procedure behind claude-mem.md",
-      "required": true,
-      "clients": {
-        "claude-code": "native skill link",
-        "codex": "native skill link; existing directories are collision blockers"
-      },
-      "tested_status": "configuration-tested"
-    },
     {
       "id": "command.bootstrap",
       "source": "home/commands/bootstrap.md",
@@ -339,7 +21,7 @@
       "required": true,
       "clients": {
         "claude-code": "native agent",
-        "codex": "doc-keeper skill references canonical agent"
+        "codex": "bootstrap skill performs the canonical agent audit read-only"
       },
       "tested_status": "configuration-tested"
     },
@@ -378,44 +60,33 @@
     },
     {
       "id": "plugin.superpowers",
-      "source": "config/plugins.txt",
+      "source": "config/clients/mcp.json",
       "behavior": "superpowers external capability",
       "required": true,
       "clients": {
-        "claude-code": "native plugin preserved, fallback upstream skills linked using native discovery",
+        "claude-code": "existing native plugin preserved, else upstream skills linked from the managed clone; native plugin install is optional (README)",
         "codex": "native installed plugin preserved, fallback upstream skills linked using native discovery"
       },
       "tested_status": "installed-observed"
     },
     {
       "id": "plugin.understand-anything",
-      "source": "config/plugins.txt",
+      "source": "config/clients/mcp.json",
       "behavior": "understand-anything external capability",
       "required": true,
       "clients": {
-        "claude-code": "native plugin preserved, upstream skills discovery fallback with one source",
+        "claude-code": "existing native plugin preserved, else upstream skills linked from the managed clone and the commit-time code-map refresh comes from project-context hooks; native plugin install is optional (README)",
         "codex": "all upstream skills linked, code and knowledge graphs separate; managed source fallback install/build"
       },
       "tested_status": "installed-observed"
     },
     {
-      "id": "plugin.claude-mem",
-      "source": "config/plugins.txt",
-      "behavior": "claude-mem external capability",
-      "required": false,
-      "clients": {
-        "claude-code": "native marketplace/plugin installation",
-        "codex": "vendor-only integration preserved; shared-engine import requires proof"
-      },
-      "tested_status": "pending-or-vendor-only"
-    },
-    {
       "id": "plugin.ui-ux-pro-max",
-      "source": "config/plugins.txt",
+      "source": "config/clients/mcp.json",
       "behavior": "ui-ux-pro-max external capability",
       "required": true,
       "clients": {
-        "claude-code": "native marketplace/plugin installation",
+        "claude-code": "user-level ui-ux-pro-max skill runs the upstream search scripts from the managed clone or an existing native plugin cache; native plugin install is optional (README)",
         "codex": "portable upstream wrapper, searchable data/scripts remain original; fallback managed source installation"
       },
       "tested_status": "offline-search-passed"
@@ -465,86 +136,9 @@
       "tested_status": "temp-profile-native-registration-tested"
     },
     {
-      "id": "template.README.md",
-      "source": "templates/README.md",
-      "behavior": "Additive governance template",
-      "required": true,
-      "clients": {
-        "claude-code": "templates link",
-        "codex": "bootstrap uses canonical repository templates"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "template.claude.AGENTS.md",
-      "source": "templates/claude/AGENTS.md",
-      "behavior": "Additive governance template",
-      "required": true,
-      "clients": {
-        "claude-code": "templates link",
-        "codex": "bootstrap uses canonical repository templates"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "template.claude.CHANGELOG.md",
-      "source": "templates/claude/CHANGELOG.md",
-      "behavior": "Additive governance template",
-      "required": true,
-      "clients": {
-        "claude-code": "templates link",
-        "codex": "bootstrap uses canonical repository templates"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "template.claude.CLAUDE.md",
-      "source": "templates/claude/CLAUDE.md",
-      "behavior": "Additive governance template",
-      "required": true,
-      "clients": {
-        "claude-code": "templates link",
-        "codex": "bootstrap uses canonical repository templates"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "template.claude.docs.DECISIONS.md",
-      "source": "templates/claude/docs/DECISIONS.md",
-      "behavior": "Additive governance template",
-      "required": true,
-      "clients": {
-        "claude-code": "templates link",
-        "codex": "bootstrap uses canonical repository templates"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "template.claude.docs.KNOWN_ISSUES.md",
-      "source": "templates/claude/docs/KNOWN_ISSUES.md",
-      "behavior": "Additive governance template",
-      "required": true,
-      "clients": {
-        "claude-code": "templates link",
-        "codex": "bootstrap uses canonical repository templates"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
-      "id": "template.claude.docs.ROADMAP.md",
-      "source": "templates/claude/docs/ROADMAP.md",
-      "behavior": "Additive governance template",
-      "required": true,
-      "clients": {
-        "claude-code": "templates link",
-        "codex": "bootstrap uses canonical repository templates"
-      },
-      "tested_status": "configuration-tested"
-    },
-    {
       "id": "skill.ui-ux-pro-max",
       "source": "home/skills/ui-ux-pro-max/SKILL.md",
-      "behavior": "Portable wrapper over original upstream local searchable design database",
+      "behavior": "Premium design standard plus portable wrapper over the original upstream searchable design database",
       "required": true,
       "clients": {
         "claude-code": "native skill wrapper and existing native plugin preserved",

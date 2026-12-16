@@ -3,12 +3,16 @@ name: project-context
 description: Resolve project context, consult the main router, search recorded evidence before asking repeated questions, and record outcomes using the shared project-context engine.
 ---
 
-Read the canonical `home/rules/project-context.md` relative to this skill's repository root, then use `project-context --help` for supported operations. Use the resolved project's shared engine for retrieval, evidence fetch, capture, and diagnostics. Do not invent CLI arguments. If runtime or project association is unavailable, report the gap. Hook-driven lookup and audit coverage are validated separately from this manual workflow.
+Read the canonical `home/rules/project-context.md` (repository root, three parents above this skill) for the must-do lines, then use `project-context --help` for supported operations. Use the resolved project's shared engine for retrieval, evidence fetch, capture, and diagnostics. Do not invent CLI arguments. If runtime or project association is unavailable, report the gap. Hook-driven lookup and audit coverage are validated separately from this manual workflow.
 
 For each supported active turn, follow the canonical active-assistant extraction workflow below: claim one bounded batch, submit source-linked records or an explicit no-fact review, and verify the completion receipt. Unfinished work remains in the shared local queue across sessions. Never start a separate AI process for extraction.
 
 ## Router, evidence and coverage
 
+- Resolve the project from an explicit project, an established chat association or an unambiguous registered root. Never infer it from a generated chat directory or search other projects to guess; if ambiguous, ask once. Non-project conversation may stay unbound.
+- Validate project and data revision before reusing a cached packet; read only relevant linked evidence. A session-start summary does not satisfy a new prompt.
+- Code, tests, config and authoritative docs outrank generated records; keep provenance, contradictions, branch scope, freshness, redaction markers and coverage limits when you use evidence.
+- Archives and graphs stay in the project's ignored `.project-memory/`. If lookup fails, try the local fallback and say coverage is degraded; a failed lookup is not "no history".
 - The main router `.project-memory/context/index.md` is the sole navigation entry point. The database owns facts; the Understand Anything context graph is a derived index, separate from its code graph.
 - Hook delivery is audited machinery; an instruction alone is not proof of automatic lookup. Confirm client prompt-path compatibility before labeling automatic coverage complete.
 - Do not duplicate transcripts in automatically loaded instructions.

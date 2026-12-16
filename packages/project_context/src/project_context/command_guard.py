@@ -2,8 +2,9 @@
 
 import os
 import re
+import urllib.parse
 
-from . import shell_words, tool_guard
+from . import shell_words, spaces, tool_guard
 from .models import ADMIN_COMMANDS, ANY_SPACE_FLAG
 from .secret_guard import is_env_file
 
@@ -43,10 +44,12 @@ STASH = (
     '`git stash push -u -m "<reason>"` (or `git stash push -- <path>` for specific files).'
 )
 PUSH = "Blocked: force-pushing rewrites shared history. Stop and ask the user to push."
+# Subcommands whose --yes form rewrites a project store; only the user runs them.
+REWRITING_COMMANDS = frozenset({"forget", "slim", "retire"})
 FORGET = (
-    "Blocked: `project-context forget --yes` permanently deletes project memory, and only the "
-    "user may forget. Show the preview (the same command without --yes) and ask the user to "
-    "run it themselves."
+    "Blocked: `project-context forget --yes` (or `slim --yes`, `retire --yes`) permanently "
+    "deletes, rewrites or retires project memory, and only the user may forget, slim or retire. "
+    "Show the preview (the same command without --yes) and ask the user to run it themselves."
 )
 ANY_SPACE = (
     f"Blocked: `project-context {ANY_SPACE_FLAG}` reaches another space's memory, and only the "
@@ -65,6 +68,12 @@ HOOK = (
     "Blocked: `project-context hook` is the clients' own hook entry point; agents never run it. "
     "Ask the user if a hook needs to run again."
 )
+STORE_WRITE = (
+    "Blocked: this shell command could write a project-context database (a project's "
+    ".project-memory store, the registry or the state store). Only the project-context "
+    "program writes them: records, receipts or bindings written by hand are forgeries. Read "
+    'with `sqlite3 -readonly <db> "SELECT ..."` or use the project-context CLI.'
+)
 # Launchers that append arguments read from stdin, which the guard cannot see.
 _STDIN_LAUNCHERS = frozenset({"xargs", "parallel"})
 _CLI_MODULES = frozenset({"project_context", "project_context.cli"})
@@ -73,14 +82,18 @@ _CLI_MODULES = frozenset({"project_context", "project_context.cli"})
 def check(payload: dict) -> str | None:
     if tool_guard.tool_name(payload) not in tool_guard.SHELL_TOOLS:
         return None
-    return check_command(tool_guard.command_text(tool_guard.tool_input(payload)))
+    cwd = payload.get("cwd")
+    command = tool_guard.command_text(tool_guard.tool_input(payload))
+    return check_command(command, cwd=cwd if isinstance(cwd, str) else None)
 
 
-def check_command(command: str, depth: int = 0) -> str | None:
+def check_command(command: str, depth: int = 0, cwd: str | None = None) -> str | None:
     if depth > 3:
         return None
+    if _store_write(command, cwd):
+        return STORE_WRITE
     for body in shell_words.substitutions(command):
-        reason = check_command(body, depth + 1)
+        reason = check_command(body, depth + 1, cwd)
         if reason:
             return reason
     # Piped and heredoc code lies in other segments, so the whole visible text decides.
@@ -302,7 +315,7 @@ def _project_context_cli(words: list[str], mentions: bool = False) -> str | None
     for word in words:
         if deleting and (word.startswith("--y") or "$" in word or "`" in word):
             return FORGET
-        if cli and word == "forget":
+        if cli and word in REWRITING_COMMANDS:
             if launched:
                 return FORGET
             deleting = True
@@ -384,3 +397,176 @@ def _check_segment(segment: str, depth: int, mentions: bool = False) -> str | No
     if _writes_env(command, args):
         return ENV_WRITE
     return None
+
+
+# Shell writes to project-context databases (review finding M5). Records, receipts (reuse,
+# design, visual) and bindings live in these files; only the project-context program writes
+# them, so a hand-written row would be a forgery. Matched by path: a database file inside a
+# `.project-memory` folder (or any database file once a `cd` or the payload cwd is inside one),
+# the registry folder `.../project-context/registry.sqlite` and the state store
+# `~/.project-context/*.sqlite`.
+MEMORY_FOLDER = spaces.MEMORY_FOLDER
+_DATABASE_NAME = re.compile(r"\.(?:sqlite3?|db)(?:-wal|-shm|-journal)?$|-journal$", re.IGNORECASE)
+_GLOB_CHARS = frozenset("*?[")
+# Text every protected path contains (the store folder, the state folder, the registry file).
+_STORE_MARKS = (MEMORY_FOLDER, ".project-context", "registry.")
+_PATH_TOKEN = re.compile(r"[^\s'\"`;|&<>(){}=,]+")
+_SQLITE_PROGRAMS = frozenset({"sqlite3", "sqlite", "litecli", "sqlite-utils", "sqlite_utils"})
+_CODE_RUNNERS = re.compile(r"(?:python[\d.]*|node|nodejs|perl|ruby|deno|bun|php|lua|tclsh)")
+# sqlite3 options that take a value (the value is not the database or SQL).
+_SQLITE_VALUE_OPTIONS = frozenset(
+    {"-separator", "-newline", "-nullvalue", "-vfs", "-maxsize", "-mmap", "-cmd", "-init"}
+)
+# Dot commands that only read (anything else, such as .shell, .output or .import, is denied).
+_READ_DOTS = frozenset(
+    {
+        ".schema",
+        ".tables",
+        ".indexes",
+        ".indices",
+        ".dump",
+        ".fullschema",
+        ".headers",
+        ".mode",
+        ".help",
+        ".databases",
+        ".show",
+        ".width",
+        ".dbinfo",
+    }
+)
+_READ_STATEMENTS = frozenset({"select", "explain", "with", "values"})
+# SQL that writes a file other than the (read-only) main database, denied even with -readonly.
+_FILE_SQL = re.compile(r"\b(?:vacuum|writefile|load_extension|edit|attach)\b", re.IGNORECASE)
+# An SQLite URI inside one shell word: only `file:<store>?mode=ro` opens a store read-only.
+_FILE_URI = re.compile(r"file:[^\s'\"`;|<>(){},]+")
+_WRITE_SQL = re.compile(
+    r"\b(?:insert|update|delete|replace|create|drop|alter|attach|detach|vacuum|reindex|"
+    r"pragma|begin|commit|savepoint|release|analyze|writefile|load_extension|edit)\b",
+    re.IGNORECASE,
+)
+
+
+def _store_file(token: str, inside_memory: bool) -> bool:
+    """Whether a path token names a project-context database (globs count: fail closed)."""
+    if token.startswith("file:"):  # an SQLite URI: its query (?mode=ro) is not the name
+        token = re.sub(r"^file:(?://)?", "", token).split("?", 1)[0]
+    parts = os.path.expanduser(token).split("/")
+    name = parts[-1]
+    if not name or not (_DATABASE_NAME.search(name) or _GLOB_CHARS & set(name)):
+        return False
+    folders = parts[:-1]
+    if MEMORY_FOLDER in folders or ".project-context" in folders:
+        return True
+    if folders[-1:] == ["project-context"] and name.startswith("registry."):
+        return True
+    return inside_memory and not token.startswith("/")
+
+
+def _sqlite_reads_only(args: list[str]) -> bool:
+    """sqlite3 arguments that can only read: visible SELECT-only SQL and read-only dot commands.
+
+    `-readonly` makes only the main connection read-only (review 9, I4): it relaxes the SQL
+    check (any statement but those that write other files, such as VACUUM INTO), never the
+    dot-command allowlist; stdin, `-init` and redirects stay denied either way.
+    """
+    sql: list[str] = []
+    database = readonly = False
+    option = ""
+    for arg in args:
+        if option:
+            if option == "-init":
+                return False  # SQL read from a file the guard cannot see
+            if option == "-cmd":
+                sql.append(arg)
+            option = ""
+        elif arg.startswith(("<", ">")):
+            return False  # SQL from a redirected file, or output to one
+        elif arg.startswith("-"):
+            readonly = readonly or arg in {"-readonly", "--readonly"}
+            option = arg if arg in _SQLITE_VALUE_OPTIONS else ""
+        elif not database:
+            database = True
+        else:
+            sql.append(arg)
+    return bool(sql) and all(_read_only_sql(text, readonly) for text in sql)
+
+
+def _read_only_sql(text: str, readonly: bool = False) -> bool:
+    # A dot command ends at a line break, so each line is looked at on its own as well.
+    for statement in re.split(r"[;\n]", text):
+        words = statement.split()
+        if not words:
+            continue
+        first = words[0].lower()
+        if first.startswith("."):
+            if first not in _READ_DOTS:
+                return False
+        elif readonly:
+            if _FILE_SQL.search(statement):
+                return False
+        elif first not in _READ_STATEMENTS or _WRITE_SQL.search(statement):
+            return False
+    return True
+
+
+def _read_only_uri(uri: str, inside_memory: bool) -> bool:
+    """A `file:` URI naming a project-context database that it opens read-only (mode=ro)."""
+    path, _, query = uri.partition("?")
+    modes = urllib.parse.parse_qs(query).get("mode", [])
+    return bool(modes) and set(modes) == {"ro"} and _store_file(path, inside_memory)
+
+
+def _named_stores(words: list[str], inside_memory: bool) -> tuple[bool, bool]:
+    """(a store is named at all, a store is named other than by a read-only URI)."""
+    named = writable = False
+    for word in words:
+        if any(_store_file(token, inside_memory) for token in _PATH_TOKEN.findall(word)):
+            named = True
+            rest = word
+            for uri in _FILE_URI.findall(word):
+                if _read_only_uri(uri, inside_memory):
+                    rest = rest.replace(uri, " ")
+            writable = writable or any(
+                _store_file(token, inside_memory) for token in _PATH_TOKEN.findall(rest)
+            )
+    return named, writable
+
+
+def _store_write(command: str, cwd: str | None) -> bool:
+    """Whether a shell command may write a project-context database (STORE_WRITE).
+
+    Denied: any writer whose target is such a file (shell_writes.targets: redirects, cp, mv,
+    tee, dd, rm, sed -i ...); sqlite3 (and similar) naming one unless every statement it is
+    given is a visible read (SELECT, EXPLAIN, WITH; any statement but a file-writing one under
+    `-readonly`) and every dot command is on the read-only allowlist (no SQL means stdin,
+    which is denied); and an interpreter (python, node, perl ...) in the same pipeline as a
+    store named other than by a read-only URI (`file:<store>?mode=ro`). Readers such as cat,
+    ls or a cp from the store stay allowed, and so does the project-context program.
+    """
+    from . import shell_writes
+
+    inside = cwd is not None and MEMORY_FOLDER in cwd.split("/")
+    if not inside and not any(mark in command for mark in _STORE_MARKS):
+        return False  # cheap first look: no store, registry or state path is named
+    # An interpreter counts only with a store named in the same pipeline (review 9, M1); a
+    # heredoc's body spans lines, so a command holding one stays a single group.
+    groups = [command] if "<<" in command else shell_words.segments(command, split_pipes=False)
+    for group in groups:
+        named = runner = False
+        for segment in shell_words.segments(group):
+            words = shell_words.strip_prefixes(shell_words.words(segment))
+            if len(words) > 1 and words[0] == "cd":
+                inside = inside or MEMORY_FOLDER in os.path.expanduser(words[1]).split("/")
+                continue
+            if any(_store_file(target, inside) for target in shell_writes.targets(segment, cwd)):
+                return True
+            found, writable = _named_stores(words, inside)
+            named = named or writable
+            runner = runner or any(_CODE_RUNNERS.fullmatch(os.path.basename(w)) for w in words)
+            sqlite = bool(words) and os.path.basename(words[0]) in _SQLITE_PROGRAMS
+            if found and sqlite and not _sqlite_reads_only(words[1:]):
+                return True
+        if named and runner:
+            return True
+    return False

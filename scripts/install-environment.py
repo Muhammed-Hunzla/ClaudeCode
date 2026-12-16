@@ -213,24 +213,112 @@ def client_contract(client):
     return load(ROOT / "config/clients" / (client + ".json"))
 
 
-def migratable(dest, source, client):
-    if (
-        client != "codex"
-        or dest.name not in ("debug-helper", "explain-code", "test-writer")
-        or dest.is_symlink()
-        or not dest.is_dir()
-    ):
-        return False
-    if {p.name for p in dest.iterdir()} != {"SKILL.md"}:
-        return False
-    digest = hashlib.sha256((dest / "SKILL.md").read_bytes()).hexdigest()
-    reviewed = (
-        client_contract(client).get("reviewed_skill_migrations", {}).get(dest.name)
-    )
-    return digest in (
-        reviewed,
-        hashlib.sha256((source / "SKILL.md").read_bytes()).hexdigest(),
-    )
+def link_prefix(client, profile):
+    """The folder holding a client's owned links: the Claude folder, or ~/.agents for Codex."""
+    return client_home(client, profile) if client == "claude-code" else profile / ".agents"
+
+
+def stale_owned_links(owned, prefixes=None):
+    """Owned links whose source is gone (a removed skill): still our dangling symlink, inside
+    one of the given folders (any folder when None)."""
+    stale = []
+    for dest, source in owned.items():
+        path = Path(dest)
+        if prefixes is not None and not any(
+            dest.startswith(str(prefix) + "/") for prefix in prefixes
+        ):
+            continue
+        if Path(source).exists() or not path.is_symlink() or os.readlink(path) != source:
+            continue
+        stale.append(path)
+    return stale
+
+
+def prune_stale_links(stale, profile, owned, backups):
+    """Move stale owned links aside (backup convention) and restore any path they replaced.
+
+    Each link gets its own new folder (mkdtemp under a time stamp), so two links with the same
+    name, moved in the same instant, never land on one another.
+    """
+    moved = []
+    for dest in stale:
+        root = profile / ".project-context-backups"
+        root.mkdir(parents=True, exist_ok=True)
+        folder = tempfile.mkdtemp(prefix=str(time.time_ns()) + "-", dir=str(root))
+        aside = Path(folder) / dest.name
+        shutil.move(str(dest), str(aside))
+        owned.pop(str(dest), None)
+        original = backups.pop(str(dest), None)
+        if original and (Path(original).exists() or Path(original).is_symlink()):
+            shutil.move(original, str(dest))
+        moved.append((dest, aside))
+    return moved
+
+
+CAPABILITY_MANIFEST = ROOT / "config/environment-capabilities.json"
+DERIVED_KINDS = ("rule", "skill", "template")
+CONFIGURATION_TESTED = "configuration-tested"
+
+
+def _skill_description(path):
+    for line in path.read_text().splitlines()[1:]:
+        if line.strip() == "---":
+            break
+        if line.startswith("description:"):
+            return line.split(":", 1)[1].strip().strip("\"'")
+    return ""
+
+
+DERIVED_BINDINGS = {
+    "rule": {
+        "claude-code": "native rules link",
+        "codex": "managed absolute-path instruction router",
+    },
+    "skill": {
+        "claude-code": "native skill link",
+        "codex": "native skill link; existing directories are collision blockers",
+    },
+    "template": {
+        "claude-code": "templates link",
+        "codex": "bootstrap uses canonical repository templates",
+    },
+}
+
+
+def derived_capabilities():
+    """Rule, skill and template entries, generated from the files on disk."""
+    found = []
+    for path in sorted((ROOT / "home/rules").glob("*.md")):
+        heading = path.read_text().splitlines()[0].lstrip("# ").strip()
+        found.append(("rule", path.stem, path, "Always-on rule: " + heading))
+    for path in sorted((ROOT / "home/skills").glob("*/SKILL.md")):
+        found.append(("skill", path.parent.name, path, _skill_description(path)))
+    templates = ROOT / "templates"
+    for path in sorted(p for p in templates.rglob("*") if p.is_file()):
+        name = path.relative_to(templates).as_posix().replace("/", ".")
+        found.append(("template", name, path, "Additive governance template"))
+    return [
+        {
+            "id": kind + "." + name,
+            "source": path.relative_to(ROOT).as_posix(),
+            "behavior": behavior,
+            "required": True,
+            "clients": dict(DERIVED_BINDINGS[kind]),
+            "tested_status": CONFIGURATION_TESTED,
+        }
+        for kind, name, path, behavior in found
+    ]
+
+
+def capability_manifest():
+    """The hand-written manifest plus the derived entries it does not override."""
+    manifest = load(CAPABILITY_MANIFEST)
+    listed = manifest.get("capabilities", [])
+    ids = {item.get("id") for item in listed}
+    manifest["capabilities"] = listed + [
+        item for item in derived_capabilities() if item["id"] not in ids
+    ]
+    return manifest
 
 
 def install_capabilities(profile):
@@ -287,18 +375,19 @@ def locate_capabilities(profile):
 
 
 # Native plugin caches (profile-relative; the client folder may be CLAUDE_CONFIG_DIR or
-# CODEX_HOME). A cache holding skills means the client already loads them natively.
-CLAUDE_PLUGIN_CACHES = {
-    "superpowers": ".claude/plugins/cache/superpowers-marketplace/superpowers",
-    "understand-anything": ".claude/plugins/cache/understand-anything/understand-anything",
-}
+# CODEX_HOME). A cache holding skills means the client already loads them natively. The Claude
+# caches and the skill marker live in space_layout, which the engine shares; they are read on
+# use, never at import (doctor loads this file without its neighbours).
 CODEX_SUPERPOWERS_CACHE = ".codex/plugins/cache/openai-curated/superpowers"
-PLUGIN_CACHE_PATHS = tuple(CLAUDE_PLUGIN_CACHES.values()) + (CODEX_SUPERPOWERS_CACHE,)
-PLUGIN_SKILL_MARKERS = "*/skills/*/SKILL.md"
+
+
+def claude_plugin_caches():
+    """space_layout.CLAUDE_PLUGIN_CACHES, profile-relative like CODEX_SUPERPOWERS_CACHE."""
+    return {name: ".claude/" + cache for name, cache in space_layout().CLAUDE_PLUGIN_CACHES.items()}
 
 
 def _in_client_home(home, cache):
-    """A PLUGIN_CACHE_PATHS entry inside the given client folder."""
+    """A profile-relative plugin cache path inside the given client folder."""
     return home / Path(*Path(cache).parts[1:])
 
 
@@ -308,8 +397,8 @@ def upstream_bindings(client, profile, capabilities, home=None):
     result = []
     for name, source in capabilities.items():
         if client == "claude-code":
-            cache = CLAUDE_PLUGIN_CACHES.get(name, CLAUDE_PLUGIN_CACHES["understand-anything"])
-            if list(_in_client_home(home, cache).glob(PLUGIN_SKILL_MARKERS)):
+            native = name if name in claude_plugin_caches() else "understand-anything"
+            if space_layout().native_claude_plugin(home, native):
                 continue
         if name == "understand-anything":
             result.extend(
@@ -1082,7 +1171,7 @@ REHEARSE_STUB = "launchctl.log"
 # created_containers mark may stay while the user's values fill it: _leftover_containers.)
 REHEARSE_OWNED_KEYS = ("extraction_permissions", "security_deny", "security_values")
 # New after install + --unlink by exact name only: the launchctl stub log, the journal and
-# the LaunchAgent logs --unlink deliberately keeps. Write backups and migrations also stay.
+# the LaunchAgent logs --unlink deliberately keeps. Write backups and moved-aside links also stay.
 REHEARSE_KEPT = LAUNCH_LOGS + (REHEARSE_STUB, JOURNAL_NAME)
 REHEARSE_KEPT_SUFFIX = ".pre-project-context"
 REHEARSE_KEPT_PREFIX = ".project-context-backups/"
@@ -1132,7 +1221,7 @@ def residue(home, journal, before=None):
     Owned files are judged by owned_digest (hooks, permission entries, values, MCP servers,
     the client's own TOML blocks, the managed instruction block). With `before` (a
     tree_snapshot taken before the install), every other new file is a problem unless it is
-    named in REHEARSE_KEPT, is a write backup or a migration backup.
+    named in REHEARSE_KEPT, is a write backup or a moved-aside link (or an older install's backup).
     """
     home = Path(home)
     problems = []
@@ -1265,10 +1354,10 @@ def _staging_plan(source, journal, layout):
     if isinstance(agent, dict) and agent.get("path"):
         origins.append(Path(agent["path"]))
     claude, codex = client_home("claude-code", source), client_home("codex", source)
-    caches = [_in_client_home(claude, cache) for cache in CLAUDE_PLUGIN_CACHES.values()]
+    caches = [_in_client_home(claude, cache) for cache in claude_plugin_caches().values()]
     caches.append(_in_client_home(codex, CODEX_SUPERPOWERS_CACHE))
     for cache in caches:
-        origins += sorted(cache.glob(PLUGIN_SKILL_MARKERS))
+        origins += sorted(cache.glob(space_layout().PLUGIN_SKILL_MARKERS))
     plan = {}
     for origin in origins:
         relative = _home_relative(origin, layout)
@@ -1834,6 +1923,10 @@ def configure_client(client, profile, home, binary, selected, journal, unlink=Fa
 
 
 SPACE_SELECT, SPACE_ENV, SPACE_PROFILES = "space-select", "space-env", "space-profiles"
+SPACE_DEFAULT = "space-default"
+# Codex refuses a config that defines [permissions] profiles without default_permissions;
+# the main config then names the built-in profile matching Codex's usual workspace-write.
+MAIN_DEFAULT_PROFILE = ":workspace"
 # Journal keys of a space per client; the cabinet key (second) marks the client as present.
 SPACE_PARTS = {
     "claude-code": ("company_claude", "claude_cabinet"),
@@ -1970,11 +2063,16 @@ def claude_wall(path, wall, state, unlink=False, directories=None):
     _owned_write(path, json.dumps(data, indent=2) + "\n", state)
 
 
-def sync_links(pairs, owned, unlink=False):
+def sync_links(pairs, owned, unlink=False, profile=None):
     """Create missing links (recording them), or remove links that still point where we left them.
 
-    Separate from main()'s link loop on purpose: cabinets have no migrations or backups.
+    Separate from main()'s link loop on purpose: cabinets have no backups. An owned link whose
+    source is gone is moved aside under the profile like main()'s stale links (never deleted);
+    returns those moves.
     """
+    moved = []
+    if not unlink and profile is not None:
+        moved = prune_stale_links(stale_owned_links(owned), profile, owned, {})
     for dest, source in pairs:
         if unlink:
             if (
@@ -1988,30 +2086,20 @@ def sync_links(pairs, owned, unlink=False):
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.symlink_to(source, target_is_directory=source.is_dir())
             owned[str(dest)] = str(source)
+    return moved
 
 
 def _unsafe_reason(path):
-    """Why path cannot be written into a wall, or None.
-
-    space_layout refuses glob, control and relative paths; a path that is not valid UTF-8
-    (surrogate-escaped) cannot be written to a file either.
-    """
-    try:
-        path.encode("utf-8")
-    except UnicodeEncodeError:
-        return "path is not valid UTF-8: " + ascii(path)
-    try:
-        space_layout()._plain_path(path)
-    except ValueError as exc:
-        return str(exc)
-    return None
+    """Why path cannot be written into a wall, or None (space_layout.unsafe_reason)."""
+    return space_layout().unsafe_reason(path)
 
 
-def _space_walls(space, listed, walled, profile):
+def _space_walls(space, listed, walled, personal, profile):
     """Every wall of a space, or (None, reason) when its own paths cannot be written.
 
-    listed and walled arrive with unsafe paths already left out (configure_spaces), so a
-    failure here is about this space's own root or a toolchain read path.
+    listed, walled and personal arrive with unsafe paths already left out
+    (space_layout.wall_inputs), so a failure here is about this space's own root or a
+    toolchain read path.
     """
     layout = space_layout()
     try:
@@ -2020,8 +2108,8 @@ def _space_walls(space, listed, walled, profile):
             if reason:
                 raise ValueError(reason)
         walls = {
-            "claude": layout.claude_wall(space, listed, walled),
-            "profile": layout.codex_profile(space, listed, profile, walled),
+            "claude": layout.claude_wall(space, listed, walled, personal),
+            "profile": layout.codex_profile(space, listed, profile, walled, personal),
             "profiles": layout.codex_selection(space, True),
             "fallback": layout.codex_selection(space, False),
         }
@@ -2045,7 +2133,8 @@ def _claude_cabinet(space, walls, profile, binary, selected, state, unlink, capa
     pairs = bindings("claude-code", profile, home)
     pairs += upstream_bindings("claude-code", profile, capabilities or {}, home)
     pairs.append((home / "CLAUDE.md", ROOT / "home/CLAUDE.md"))
-    sync_links(pairs, links)
+    for dest, aside in sync_links(pairs, links, profile=profile):
+        print("Moved aside stale owned link: " + str(dest) + " -> " + str(aside))
     configure_client("claude-code", profile, home, binary, selected, state, False)
     if walls is not None:
         wall_state = state.setdefault("wall", {})
@@ -2219,7 +2308,8 @@ def _space_notes(space, profile, clients, mode, envrc_changed):
 
 
 def _space_entries(
-    space, listed, walled, profile, clients, binary, selected, state, unlink, capabilities
+    space, listed, walled, personal, profile, clients, binary, selected, state, unlink,
+    capabilities,
 ):
     """Add (or with unlink remove) one space's entries for the selected clients.
 
@@ -2249,7 +2339,7 @@ def _space_entries(
         ]
     walls = None
     if not unlink:
-        walls, reason = _space_walls(space, listed, walled, profile)
+        walls, reason = _space_walls(space, listed, walled, personal, profile)
         if walls is None:
             notes.append(
                 prefix + "native walls not written: " + reason
@@ -2425,35 +2515,29 @@ def configure_spaces(profile, clients, binary, selected, journal, unlink=False, 
     messages to print (UTF-8 safe).
     """
     owned = journal.get("spaces", {})
-    listed, walled = [], []
+    listed, safe_listed, safe_walled, safe_personal, unsafe = [], [], [], [], {}
     if not unlink:
-        found = _work_survey(profile)
-        listed, walled = found.spaces, found.walled
+        # Other spaces, walled folders and every personal location (review 9, I1); one
+        # unsafe path is left out of the deny entries and never freezes every space.
+        found = _wall_inputs(profile)
+        listed, safe_listed, safe_walled, safe_personal, unsafe = found
     companies = [space for space in listed if space["kind"] == "company"]
     if not companies and not owned:
         return []
     owned = journal.setdefault("spaces", {})
     current = set(space["id"] for space in companies)
     notes = []
-    # One unsafe path is left out of the deny entries; it never freezes every space.
-    unsafe = {}
-    for path in [space["root"] for space in listed] + list(walled):
-        reason = _unsafe_reason(path)
-        if reason:
-            unsafe[path] = reason
     notes += [
         "spaces: left out of every space wall: " + path + " (" + unsafe[path] + "); Claude's "
         "blockReads/blockWritesOutsideWorkingDirectories, Codex's \":root\" = \"deny\" and "
         "the hook wall guard still keep it out"
         for path in sorted(unsafe)
     ]
-    safe_listed = [space for space in listed if space["root"] not in unsafe]
-    safe_walled = [path for path in walled if path not in unsafe]
     for space_id in sorted(set(owned) - current):
         state = owned[space_id]
         notes += _guarded_space(
-            space_id, state["space"], [], [], profile, clients, binary, selected, state, True,
-            capabilities,
+            space_id, state["space"], [], [], [], profile, clients, binary, selected, state,
+            True, capabilities,
         )
         if not _has_parts(state):
             owned.pop(space_id)
@@ -2462,8 +2546,8 @@ def configure_spaces(profile, clients, binary, selected, journal, unlink=False, 
         notes += _follow_move(state, space)
         state["space"] = space
         notes += _guarded_space(
-            space["id"], space, safe_listed, safe_walled, profile, clients, binary, selected,
-            state, False, capabilities,
+            space["id"], space, safe_listed, safe_walled, safe_personal, profile, clients,
+            binary, selected, state, False, capabilities,
         )
         if not _has_parts(state):
             owned.pop(space["id"])
@@ -2486,11 +2570,23 @@ def _has_parts(state):
     return any(parts[1] in state for parts in SPACE_PARTS.values())
 
 
-def _work_survey(profile):
-    """survey() of the work root this profile uses (the environment counts for the real home)."""
+def _work_root(profile):
+    """The work root this profile uses (the environment counts for the real home)."""
     layout = space_layout()
     environ = layout.profile_environ(profile, os.environ)
-    return layout.survey(layout.work_root(profile / layout.STATE_DIR, profile, environ))
+    return layout.work_root(profile / layout.STATE_DIR, profile, environ)
+
+
+def _work_survey(profile):
+    """survey() of the work root this profile uses."""
+    return space_layout().survey(_work_root(profile))
+
+
+def _wall_inputs(profile):
+    """space_layout.wall_inputs for this profile's work root and registry."""
+    layout = space_layout()
+    registry = profile / layout.REGISTRY_DIR / layout.REGISTRY_NAME
+    return layout.wall_inputs(_work_root(profile), registry, profile)
 
 
 def _rekey(value, old, new):
@@ -2538,6 +2634,11 @@ def _main_profiles(main_config, companies, owned, journal, unlink):
         lines += state["profile_lines"] + [""]
     main_state = journal.setdefault("main_codex", {})
     managed_lines(main_config, SPACE_PROFILES, lines[:-1], main_state, unlink)
+    user_text = remove_toml_block(user_text, SPACE_DEFAULT)
+    default = [] if ("default_permissions",) in toml_paths(user_text)[1] or not lines else [
+        "default_permissions = " + json.dumps(MAIN_DEFAULT_PROFILE)
+    ]
+    managed_lines(main_config, SPACE_DEFAULT, default, main_state, unlink, top=True)
     if not any(main_state.values()):
         journal.pop("main_codex", None)
     return notes
@@ -2646,12 +2747,11 @@ def main(argv=None):
     }
     if args.unlink:
         for client in clients:
-            prefix = client_home(client, profile) if client == "claude-code" else profile / ".agents"
+            prefix = link_prefix(client, profile)
             known = {str(dest) for dest, _ in all_bindings[client]}
             for dest, source in owned_links.items():
                 if str(dest).startswith(str(prefix) + "/") and dest not in known:
                     all_bindings[client].append((Path(dest), Path(source)))
-    migrations = []
     selected_mcp = args.mcp or journal.get("selected_mcp", [])
     journal["selected_mcp"] = selected_mcp
     backups = journal.setdefault("backups", {})
@@ -2691,9 +2791,6 @@ def main(argv=None):
                 )
                 continue
             if dest.exists() or dest.is_symlink():
-                if migratable(dest, source, client):
-                    migrations.append((dest, source))
-                    continue
                 errors.append("Collision; preserved existing path: " + str(dest))
         config = hook_config(client, client_home(client, profile))
         try:
@@ -2730,7 +2827,7 @@ def main(argv=None):
             errors.append(
                 "Runtime executable missing: " + str(binary) + "; use --install-runtime"
             )
-    manifest = load(ROOT / "config/environment-capabilities.json")
+    manifest = capability_manifest()
     ids = [item["id"] for item in manifest.get("capabilities", [])]
     if len(ids) != len(set(ids)):
         errors.append("Duplicate capability IDs in canonical manifest")
@@ -2741,8 +2838,16 @@ def main(argv=None):
             errors.append("Missing client binding: " + item["id"])
         if not (ROOT / item["source"]).exists():
             errors.append("Missing canonical capability: " + item["id"])
+    stale_links = (
+        []
+        if args.unlink
+        else stale_owned_links(owned_links, [link_prefix(c, profile) for c in clients])
+    )
     for message in errors:
         print(message, file=sys.stderr)
+    if args.check or args.dry_run:
+        for dest in stale_links:
+            print("Stale owned link (source removed; install moves it aside): " + str(dest))
     if args.check:
         groups = clients + ["shared"]
         failed = journal.get("manifest_error")
@@ -2826,12 +2931,8 @@ def main(argv=None):
             all_bindings[client] = bindings(client, profile) + upstream_bindings(
                 client, profile, capabilities
             )
-    for dest, source in migrations:
-        stamp = str(time.time_ns())
-        backup = profile / ".project-context-backups" / stamp / dest.name
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(dest), str(backup))
-        backups[str(dest)] = str(backup)
+    for dest, aside in prune_stale_links(stale_links, profile, owned_links, backups):
+        print("Moved aside stale owned link: " + str(dest) + " -> " + str(aside))
     for client in clients:
         for dest, source in all_bindings[client]:
             if args.unlink:

@@ -1,9 +1,8 @@
 from project_context.engine import Engine
+from project_context.maintenance import maintain_context
 
 
 def test_stop_maintenance_retries_failed_map_and_keeps_evidence(tmp_path, monkeypatch):
-    from project_context.maintenance import maintain_context
-
     e = Engine(tmp_path / "reg")
     root = tmp_path / "p"
     root.mkdir()

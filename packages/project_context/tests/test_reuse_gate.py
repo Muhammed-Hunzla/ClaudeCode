@@ -3,9 +3,9 @@ import tempfile
 
 import pytest
 
-from project_context import cli
+from project_context import cli, shell_words, tool_guard
 from project_context.engine import Engine
-from project_context.hooks import handle_hook
+from project_context.hooks import _unsafe_workspace, handle_hook
 from project_context.reuse_gate import (
     _may_write,
     check_reuse_preflight,
@@ -44,17 +44,12 @@ def test_verification_commands_are_not_writes(command):
     "tool", ["Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch", "write_file"]
 )
 def test_every_file_writing_tool_needs_a_receipt(tool):
-    from project_context import tool_guard
-
     assert tool.lower() in tool_guard.WRITE_TOOLS
     assert _may_write({"tool_name": tool, "tool_input": {}})
 
 
 def test_unsafe_workspace_uses_the_shared_scratch_roots(tmp_path):
     from pathlib import Path
-
-    from project_context import shell_words
-    from project_context.hooks import _unsafe_workspace
 
     for root in shell_words.SCRATCH_ROOTS:
         assert _unsafe_workspace(Path(root) / "some-project")
@@ -89,11 +84,10 @@ def test_write_capable_commands_still_need_receipt(command):
 
 
 @pytest.mark.parametrize("client", ["claude-code", "codex"])
-def test_current_project_session_turn_receipt_required(tmp_path, client):
+def test_current_project_session_turn_receipt_required(tmp_path, engine, client):
     root = tmp_path / "project"
     root.mkdir()
     (root / "page.js").write_text("export const value = 1;")
-    engine = Engine(tmp_path / "registry")
     project = engine.register(root)["project_id"]
     engine.prepare_prompt(project, client, "s", "t1", "1", "Add a second page.")
     payload = {
@@ -164,10 +158,9 @@ def test_reads_and_bookkeeping_are_not_blocked():
     )
 
 
-def test_empty_new_project_can_record_preflight(tmp_path):
+def test_empty_new_project_can_record_preflight(tmp_path, engine):
     root = tmp_path / "empty"
     root.mkdir()
-    engine = Engine(tmp_path / "registry")
     project = engine.register(root)["project_id"]
     engine.prepare_prompt(project, "codex", "s", "t1", "1", "Build a new app.")
     kwargs = {
@@ -310,10 +303,9 @@ def _verdict(result):
 
 
 @pytest.mark.parametrize("client", ["claude-code", "codex"])
-def test_projectless_chat_can_write(tmp_path, client):
+def test_projectless_chat_can_write(tmp_path, engine, client):
     chat = tmp_path / "Codex" / "2026-12-12" / "can"
     chat.mkdir(parents=True)
-    engine = Engine(tmp_path / "registry")
     (tmp_path / "registered").mkdir()
     engine.register(tmp_path / "registered")
     assert handle_hook(engine, client, _write(chat, chat / "notes.md")) == {}
@@ -324,10 +316,9 @@ def test_projectless_chat_can_write(tmp_path, client):
 
 
 @pytest.mark.parametrize("client", ["claude-code", "codex"])
-def test_projectless_chat_keeps_the_delete_and_secret_guards(tmp_path, client):
+def test_projectless_chat_keeps_the_delete_and_secret_guards(tmp_path, engine, client):
     chat = tmp_path / "chat"
     chat.mkdir()
-    engine = Engine(tmp_path / "registry")
     delete = dict(_write(chat, chat / "x"), tool_name="Bash", tool_input={"command": "rm -rf src"})
     assert _verdict(handle_hook(engine, client, delete)) == "deny"
     fake = "sk_live_" + "51GuardTestAbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
@@ -339,12 +330,11 @@ def test_projectless_chat_keeps_the_delete_and_secret_guards(tmp_path, client):
 
 
 @pytest.mark.parametrize("client", ["claude-code", "codex"])
-def test_write_into_a_registered_project_from_elsewhere_needs_a_receipt(tmp_path, client):
+def test_write_into_a_registered_project_from_elsewhere_needs_a_receipt(tmp_path, engine, client):
     chat = tmp_path / "chat"
     chat.mkdir()
     root = tmp_path / "project"
     root.mkdir()
-    engine = Engine(tmp_path / "registry")
     project = engine.register(root)["project_id"]
     result = handle_hook(engine, client, _write(chat, root / "page.js"))
     assert _verdict(result) == "deny"
@@ -352,11 +342,10 @@ def test_write_into_a_registered_project_from_elsewhere_needs_a_receipt(tmp_path
     assert project in reason and "PROJECT_UUID" not in reason
 
 
-def test_ambiguous_write_names_the_candidate_projects(tmp_path):
+def test_ambiguous_write_names_the_candidate_projects(tmp_path, engine):
     first, second = tmp_path / "first", tmp_path / "second"
     first.mkdir()
     second.mkdir()
-    engine = Engine(tmp_path / "registry")
     a = engine.register(first)["project_id"]
     b = engine.register(second)["project_id"]
     result = handle_hook(engine, "codex", _write(first, second / "page.js"))

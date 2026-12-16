@@ -78,4 +78,4 @@ Use the installed `verify` and `run` skills, Playwright (MCP/CLI) for driving an
 asserting the UI, and Superpowers' TDD/finish phase where it fits. When a page is
 slow, janky, or failing for an unclear reason, use Chrome DevTools MCP to measure it
 (performance / Web Vitals / Lighthouse) and inspect console and network — that's
-the "why", which a Playwright screenshot can't give (see `tooling.md`).
+the "why", which a Playwright screenshot can't give (see the `browser-tools` skill).

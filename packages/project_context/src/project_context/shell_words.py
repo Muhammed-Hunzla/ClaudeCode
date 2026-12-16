@@ -53,13 +53,16 @@ def unquoted(command: str) -> str:
     return command if _REEXECUTES.search(stripped) else stripped
 
 
-def segments(command: str) -> list[str]:
-    """Split on ; & | and newlines that are outside quotes."""
+def segments(command: str, split_pipes: bool = True) -> list[str]:
+    """Split on ; & | and newlines that are outside quotes.
+
+    With split_pipes=False a single `|` stays inside its segment, so each part is one
+    pipeline (`||` still splits)."""
     parts: list[str] = []
     current: list[str] = []
     quote = ""
     escaped = False
-    for char in command:
+    for index, char in enumerate(command):
         if escaped:
             current.append(char)
             escaped = False
@@ -78,6 +81,14 @@ def segments(command: str) -> list[str]:
             current.append(char)
             continue
         if char in ";&|\n":
+            if (
+                char == "|"
+                and not split_pipes
+                and command[index - 1 : index] != "|"
+                and command[index + 1 : index + 2] != "|"
+            ):
+                current.append(char)
+                continue
             if current and "".join(current).strip():
                 parts.append("".join(current))
             current = []
@@ -286,12 +297,6 @@ def git_global_options(args: list[str]) -> tuple[list[tuple[str, str | None]], i
     return options, index
 
 
-def shell_script(args: list[str], shell: str = "") -> str | None:
-    """The SCRIPT of `sh -c SCRIPT` (any short-option cluster containing c, e.g. -lc)."""
-    kind, operand = shell_invocation(args, shell)
-    return operand if kind == "c" else None
-
-
 def _ends_word(char: str) -> bool:
     return not char or char in _WORD_END
 
@@ -358,7 +363,8 @@ def expands(command: str) -> bool:
     characters * ? [ ] not followed by `(`, which the wall guard must resolve or fail closed on;
     `~` as a word, as `~/` at word start, or mid-word (HEAD~1); `=` mid-word except after
     = : < >; a word-initial comment; and the whole words `{}`, `\\;` and `!`, plus `@{N}` and
-    `@^N`. Inside double quotes the characters ' ( ) # < > ~ { } ^ * ? [ ] are literal too.
+    `@^N`. Inside double quotes the characters ' ( ) # < > ~ { } ^ * ? [ ] are literal too, and
+    so is a backslash before one of those plain characters ("a\\|b"; never before $ ` " \\).
     Everything else is True: any `$` or backtick, any other backslash, braces, `!`, `^`, `#`,
     an unquoted heredoc delimiter, `((`, `[[` and `x[i]=`, an unterminated quote, non-ASCII text.
     Command meaning is not judged here: builtins that evaluate a variable as arithmetic (let,
@@ -384,6 +390,10 @@ def expands(command: str) -> bool:
                 quote = ""
             elif char in _DOUBLE_QUOTED_PLAIN:
                 started = True
+            elif char == "\\" and following and following in _DOUBLE_QUOTED_PLAIN - _SPACE:
+                # "next\|todo": before an ordinary character the backslash is literal text.
+                started = True
+                index += 1
             else:
                 return True
             index += 1

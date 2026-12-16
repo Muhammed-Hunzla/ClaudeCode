@@ -2,6 +2,9 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import pytest
+
+from project_context.context_graph import refresh_context_graph
 from project_context.engine import Engine
 from project_context.routing import MARKER, publish_context, select_routes
 
@@ -69,8 +72,6 @@ def test_same_name_people_have_separate_graph_pages(tmp_path):
 
 
 def test_stale_graph_keeps_its_source_pages(tmp_path):
-    from project_context.context_graph import refresh_context_graph
-
     e = Engine(tmp_path / "reg")
     root = tmp_path / "p"
     root.mkdir()
@@ -97,10 +98,6 @@ def test_stale_graph_keeps_its_source_pages(tmp_path):
 
 
 def test_context_graph_refuses_code_graph_symlink(tmp_path):
-    import pytest
-
-    from project_context.context_graph import refresh_context_graph
-
     e = Engine(tmp_path / "reg")
     root = tmp_path / "p"
     root.mkdir()

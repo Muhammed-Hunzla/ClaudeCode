@@ -10,8 +10,7 @@ from typing import Any
 
 from . import git_tools, storage, verify_gate
 from .fs_safety import inside
-from .ingest import keyed, redact_secrets
-from .models import load_module
+from .ingest import keyed, keyed_pair, redact_secrets
 
 MAX_COMMITS = 50
 MAX_LISTED_FILES = 8
@@ -50,14 +49,16 @@ def pinned(engine: Any, project: str, client: str, session: str) -> Any | None:
     An invalid pin comes back as its walled `invalid:*` space (see `sealed`).
     """
     try:
-        spaces = load_module("spaces")
+        from . import spaces
     except ImportError:
         return None
     return spaces.pinned_space(engine, project, client, session)
 
 
 def sealed(space: Any) -> bool:
-    return bool(load_module("retrieval").sealed(space))
+    from . import retrieval
+
+    return bool(retrieval.sealed(space))
 
 
 def space_id(engine: Any, project: str, client: str, session: str) -> str:
@@ -175,7 +176,7 @@ def last_turn(engine: Any, project: str, client: str, session: str) -> dict[str,
         row = db.execute(
             "SELECT * FROM session_log WHERE client=? AND session_id=? "
             "ORDER BY updated_at DESC, rowid DESC LIMIT 1",
-            (keyed(client), keyed(session)),
+            keyed_pair(client, session),
         ).fetchone()
     return dict(row) if row else None
 
@@ -271,7 +272,11 @@ DAILY_RENDER_SECONDS = 2.0
 
 
 def render_daily(
-    engine: Any, space: Any, day: date, seconds: float | None = DAILY_RENDER_SECONDS
+    engine: Any,
+    space: Any,
+    day: date,
+    seconds: float | None = DAILY_RENDER_SECONDS,
+    project_id: str | None = None,
 ) -> Path:
     """Regenerate `<space>/notes/daily/YYYY-MM-DD.md` from the log and that day's resume notes.
 
@@ -280,17 +285,29 @@ def render_daily(
     path is returned but no file is written. Raises OSError when the note path is unsafe (it
     resolves outside the space, or is a symlink).
 
+    With `project_id` (the Stop hook passes the session's project) a personal note is that
+    repo's own, in `<repo>/.project-memory/notes/daily/` (spaces.notes_space), and lists only
+    that repo; a company note stays the shared one of its folder, listing every company repo.
+
     Bounded: at most MAX_ROWS_PER_DAY session lines and MAX_DONE_LINES Done lines, each followed
     by a `+N more` line. Turns of unpinned sessions (space `unknown`) are never rendered; the
     personal space's note only counts them, per project, without any content.
     """
-    from . import continuity  # runtime import: continuity imports this module
+    from . import (
+        continuity,  # runtime import: continuity imports this module
+        retrieval,
+        spaces,
+    )
 
+    per_repo = project_id is not None and space.kind == "personal"
+    folder = spaces.notes_space(space, engine.project_root(project_id)) if per_repo else space
     stamp = day.isoformat()
-    path = Path(space.daily_dir) / f"{stamp}.md"
+    path = Path(folder.daily_dir) / f"{stamp}.md"
     if sealed(space):
         return path
-    members = load_module("retrieval").space_projects(engine, space)
+    members = retrieval.space_projects(engine, space)
+    if per_repo:
+        members &= {project_id}
     listed = [
         project
         for project in sorted(engine.projects(), key=lambda item: str(item["root"]))
@@ -337,6 +354,6 @@ def render_daily(
         *(_more(done, len(done), MAX_DONE_LINES, "  ") or ["- none recorded"]),
         "",
     ]
-    if not continuity.write_safely(path, Path(space.root), "\n".join(lines), replace=True):
+    if not continuity.write_safely(path, Path(folder.root), "\n".join(lines), replace=True):
         raise OSError(f"daily note path is unsafe or not writable: {path}")
     return path

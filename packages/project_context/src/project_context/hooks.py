@@ -15,6 +15,7 @@ from typing import Any
 
 from . import git_tools, storage
 from .extraction_lifecycle import CONTINUATION, begin_turn, instruction, stop_gate
+from .identity import container_reason
 from .imports import _cwd_matches, import_history, import_transcript, transcript_matches_project
 from .ingest import keyed, tool_capture_body
 from .models import (
@@ -24,8 +25,6 @@ from .models import (
     UNAVAILABLE_START,
     call_optional,
     is_continuation,
-    load_module,
-    module_exists,
 )
 from .shell_words import SCRATCH_ROOTS
 
@@ -173,6 +172,9 @@ def _resolve(engine: Any, client: str, session: str, payload: dict[str, Any]):
     root = git_tools.toplevel(root, timeout=3) or root
     if _unsafe_workspace(root) or not _in_active_space(engine, root):
         return resolved, False
+    if container_reason(root):
+        # A folder of repositories is not a project: its chat stays projectless (ADR 0014).
+        return resolved, False
     registration = engine.register(root)
     project_id = registration["project_id"]
     engine.bind_session(client, session, project_id)
@@ -306,7 +308,8 @@ def _stop_checks(
     payload: dict[str, Any],
     changed: list[str] | None,
 ) -> tuple[dict[str, Any], list[str], str | None]:
-    """Stop order: verify gate -> record check -> extraction gate; the first block wins.
+    """Stop order: verify gate -> visual check -> record check -> extraction gate; the first
+    block wins.
 
     Returns (verdict, messages for the merged systemMessage, verify label for the session log).
     Any step that crashes, including a module that fails to import, becomes a visible message
@@ -344,6 +347,16 @@ def _stop_checks(
             )
         except Exception as exc:  # noqa: BLE001 - an observation must never trap a session
             messages.append(f"verify observation unavailable: {type(exc).__name__}")
+    try:
+        from . import design_gate
+
+        visual = design_gate.check_visual(engine, project_id, client, session, payload, changed)
+    except Exception as exc:  # noqa: BLE001 - the visual check must never trap a session
+        visual = {"systemMessage": f"visual check unavailable: {type(exc).__name__}"}
+    if visual.get("decision") == "block":
+        return visual, messages, verify_result
+    if visual.get("systemMessage"):
+        messages.append(visual["systemMessage"])
     try:
         from . import continuity
 
@@ -406,7 +419,7 @@ def _log_turn(
 
         space = session_log.pinned(engine, project_id, client, session)
         if space is not None:
-            session_log.render_daily(engine, space, datetime.now(UTC).date())
+            session_log.render_daily(engine, space, datetime.now(UTC).date(), project_id=project_id)
     except Exception as exc:  # noqa: BLE001 - the daily note must never trap a session
         warnings.append(f"daily note unavailable: {type(exc).__name__}")
 
@@ -447,9 +460,8 @@ def _quick_health_check(engine: Any, project_id: str, notices: list[str]) -> Non
     checks run in a daemon thread bounded by HEALTH_CHECK_SECONDS, so the start path never
     waits longer; an abandoned check is reported as a TimeoutError and is not awaited.
     """
-    if not module_exists("health"):
-        return
-    load_module("health")
+    from . import health  # noqa: F401 - imported outside the thread (see above)
+
     if _health_attempted_recently(engine, project_id):
         return
     found: list[str] = []
@@ -497,9 +509,8 @@ def _refresh_indexes(engine: Any, project_id: str, notices: list[str]) -> None:
     retrieval is imported here, outside the thread, for the same import-lock reason as the
     health check. Refresh warnings name only a stage and an exception type.
     """
-    if not module_exists("retrieval"):
-        return
-    load_module("retrieval")
+    from . import retrieval  # noqa: F401 - imported outside the thread (see above)
+
     found: list[str] = []
 
     def refresh() -> None:
@@ -557,7 +568,9 @@ def _session_start(
     notices = list(warnings)
     pinned = _pin_session(engine, client, payload, notices)
     with contextlib.suppress(Exception):  # the card repeats it; a failure here is not fatal
-        cabinet = load_module("spaces").cabinet_notice(pinned, client)
+        from . import spaces
+
+        cabinet = spaces.cabinet_notice(pinned, client)
         if cabinet:
             notices.append(cabinet)
 
@@ -579,12 +592,12 @@ def _session_start(
         # Fails closed: only with a valid (non-sealed) pin, and only the pinned space's own
         # profile file (profiles/<space>.md); a project outside the pinned space writes nothing
         # (walls hold both ways).
-        from . import continuity
+        from . import continuity, knowledge, retrieval
 
-        if pinned is None or load_module("retrieval").sealed(pinned):
+        if pinned is None or retrieval.sealed(pinned):
             return
         if continuity.own_profile_allowed(engine, project_id, client, session):
-            load_module("knowledge").write_profile(engine, project_id)
+            knowledge.write_profile(engine, project_id)
 
     def health() -> None:
         _quick_health_check(engine, project_id, notices)
@@ -622,6 +635,11 @@ def handle_hook(engine: Any, client: str, payload: dict[str, Any]) -> dict[str, 
     if client not in {"claude-code", "codex"}:
         raise ValueError("Unsupported client")
     event = payload.get("hook_event_name", "UserPromptSubmit")
+    with git_tools.one_call():  # each git identity query runs once for this hook call
+        return _dispatch(engine, client, payload, event)
+
+
+def _dispatch(engine: Any, client: str, payload: dict[str, Any], event: str) -> dict[str, Any]:
     if event == "PreToolUse":
         from .tool_guard import check as guard_tool_call
 
@@ -630,7 +648,12 @@ def handle_hook(engine: Any, client: str, payload: dict[str, Any]) -> dict[str, 
             return decision
         from .reuse_gate import check_reuse_preflight
 
-        return check_reuse_preflight(engine, payload, client)
+        decision = check_reuse_preflight(engine, payload, client)
+        if decision:
+            return decision
+        from .design_gate import check_design_preflight
+
+        return check_design_preflight(engine, payload, client)
     from .spaces import one_view
 
     with one_view():  # one survey of the work root for the whole hook call
@@ -720,18 +743,6 @@ def _handle_event(engine: Any, client: str, payload: dict[str, Any], event: str)
         warnings.append(scope_warning)
     warnings.extend(stop_messages)
     if client == "claude-code" and event in {"SessionStart", "UserPromptSubmit"}:
-        from .client_config import configure_enrolled_project
-
-        try:
-            local = configure_enrolled_project(engine.project_root(project_id))
-            if local["restart_required"]:
-                warnings.append(
-                    "capture_notice: project Claude-Mem disabled; restart existing sessions"
-                )
-        except (OSError, ValueError, TypeError):
-            warnings.append(
-                "capture_degraded: could not configure project-local client coexistence"
-            )
         warnings = warnings[:2]
     if event == "SessionStart":
         return _session_start(engine, project_id, client, session, payload, warnings)
@@ -749,6 +760,13 @@ def _handle_event(engine: Any, client: str, payload: dict[str, Any], event: str)
             _begin_turn_snapshots(
                 engine, project_id, client, session, turn, payload, snapshot_warnings
             )
+            try:
+                from . import design_gate
+
+                # Marks the prompt as typed by the user: design receipts may quote it.
+                design_gate.note_prompt(engine, project_id, client, session, prompt)
+            except Exception as exc:  # noqa: BLE001 - a design receipt then cannot quote it
+                snapshot_warnings.append(f"design gate: prompt not noted ({type(exc).__name__})")
         from .prompts import prepare_pointers
 
         # Lookup warnings lead the capped list, so a degraded lookup always says why.
@@ -870,8 +888,9 @@ def _handle_event(engine: Any, client: str, payload: dict[str, Any], event: str)
                         "INSERT OR IGNORE INTO sync_state(source_id,status) VALUES(?,'captured')",
                         (stop_key,),
                     )
-    if event == "PostToolUse" and client == "codex":
-        # Claude Code's Understand Anything plugin nudges after commits; Codex gets it here.
+    if event == "PostToolUse":
+        # The code-map refresh after commits (commit_nudge leaves Claude Code to the native
+        # Understand Anything plugin when that plugin is installed).
         from .tool_guard import SHELL_TOOLS, command_text, tool_input, tool_name
 
         if tool_name(payload) in SHELL_TOOLS:

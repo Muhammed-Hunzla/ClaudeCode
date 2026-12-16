@@ -1,10 +1,11 @@
 import io
 import json
 import subprocess
+import time
 
 import pytest
 
-from project_context import cli
+from project_context import cli, secret_guard, tool_guard, verify_gate
 from project_context.engine import Engine
 from project_context.hooks import handle_hook
 
@@ -13,8 +14,7 @@ AWS = "AKIA" + "Q7ZK3MNB8YVHT2LP"
 
 @pytest.mark.usefixtures("project_cwd")
 @pytest.mark.parametrize("client", ["claude-code", "codex"])
-def test_guards_run_in_unregistered_folders(tmp_path, client):
-    engine = Engine(tmp_path / "registry")
+def test_guards_run_in_unregistered_folders(tmp_path, engine, client):
     payload = {
         "hook_event_name": "PreToolUse",
         "session_id": "s",
@@ -28,8 +28,6 @@ def test_guards_run_in_unregistered_folders(tmp_path, client):
 
 
 def test_guard_errors_fail_closed(tmp_path, monkeypatch):
-    from project_context import secret_guard
-
     def broken(_payload):
         raise RuntimeError("boom")
 
@@ -84,8 +82,6 @@ def _git_project(tmp_path):
 
 
 def test_stop_blocks_on_failed_check_before_extraction_gate(tmp_path):
-    from project_context import verify_gate
-
     engine, root, project = _git_project(tmp_path)
     verify_gate.command_config(engine, project, "false", None, False)
     base = {"session_id": "s", "cwd": str(root)}
@@ -103,8 +99,6 @@ def test_stop_blocks_on_failed_check_before_extraction_gate(tmp_path):
 
 
 def test_verify_stop_crash_is_visible_and_never_blocks(tmp_path, monkeypatch):
-    from project_context import verify_gate
-
     engine, root, _ = _git_project(tmp_path)
 
     def boom(*_args, **_kwargs):
@@ -121,8 +115,6 @@ def test_verify_stop_crash_is_visible_and_never_blocks(tmp_path, monkeypatch):
 
 
 def test_corrupt_snapshot_is_a_warning_and_is_cleared(tmp_path):
-    from project_context import verify_gate
-
     engine, root, project = _git_project(tmp_path)
     with engine.connect(project) as db:
         db.execute(
@@ -144,8 +136,6 @@ def test_corrupt_snapshot_is_a_warning_and_is_cleared(tmp_path):
 
 
 def test_snapshot_failure_is_a_warning_not_a_crash(tmp_path, monkeypatch):
-    from project_context import verify_gate
-
     engine, root, _ = _git_project(tmp_path)
 
     def boom(*_args, **_kwargs):
@@ -177,8 +167,6 @@ def _shell_payloads(command):
 
 
 def _denial(payload):
-    from project_context import tool_guard
-
     out = tool_guard.check({"hook_event_name": "PreToolUse", "cwd": "/", **payload})
     return out["hookSpecificOutput"]["permissionDecisionReason"] if out else None
 
@@ -191,8 +179,6 @@ def test_shell_commands_over_the_cap_are_denied(payload):
 
 @pytest.mark.parametrize("payload", _shell_payloads("ls " + "a b " * (60 * 1024)))
 def test_shell_commands_under_the_cap_are_still_checked(payload):
-    import time
-
     start = time.perf_counter()
     assert _denial(payload) is None  # 240 KiB of plain words: allowed as before
     # Every guard stays linear in the word count. The bash -lc form also tokenises the whole
@@ -203,8 +189,6 @@ def test_shell_commands_under_the_cap_are_still_checked(payload):
 
 
 def test_a_2mb_command_is_denied_in_under_a_second():
-    import time
-
     start = time.perf_counter()
     reason = _denial({"tool_name": "Bash", "tool_input": {"command": "ls " + "a" * 2_000_000}})
     assert reason is not None and "too long" in reason

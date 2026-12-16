@@ -1,4 +1,4 @@
-# Real MCP config holds API keys — never commit it. Ship mcp.example.json instead.
+# A local MCP config may hold API keys — never commit it.
 config/mcp.json
 
 # Claude Code project-local permission state

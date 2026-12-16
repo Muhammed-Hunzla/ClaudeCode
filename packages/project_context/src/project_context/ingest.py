@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from . import tool_guard
-from .models import json_text, require_text, utc_now
+from .models import is_injected_context, json_text, require_text, utc_now
 from .secret_guard import REDACTION_MARK as _REDACTION_MARK
 from .secret_guard import SECRET_KEY, apply_redactions, written
 from .secret_guard import redaction_spans as strict_spans
@@ -16,6 +16,14 @@ from .storage import increment_revision
 
 PROMPT_CAP = 8000
 MAX_CAPTURED_PATHS = 50
+# The most bytes of a tool's result (and of its shell command) a captured tool event keeps.
+TOOL_RESULT_CAP = 2000
+# First line of every non-write tool summary; a stored body starting with it (or with
+# CHANGED_FILES_START) is already a summary, which `slim` never rewrites.
+TOOL_SUMMARY_START = "Tool: "
+CHANGED_FILES_START = "Changed files (paths only): "
+# What _listed writes when no path is known.
+UNKNOWN_PATHS = "unknown"
 
 
 def redact_secrets(text: str) -> str:
@@ -113,6 +121,17 @@ def keyed(value: str) -> str:
     if not strict_spans(value) and not secret_scan(value):
         return value
     return "redacted:" + hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def keyed_pair(client: Any, session: Any) -> tuple[str, str]:
+    """(client, session) as the store holds them, so a secret-bearing id never lands in a row."""
+    return keyed(str(client)), keyed(str(session))
+
+
+def session_key(prefix: str, client: Any, session: Any) -> str:
+    """`prefix:client:session` with both ids keyed; the one shape of per-session state keys."""
+    stored_client, stored_session = keyed_pair(client, session)
+    return f"{prefix}:{stored_client}:{stored_session}"
 
 
 def quarantine_count(engine: Any, project_id: str) -> int:
@@ -243,21 +262,136 @@ def record_event(engine: Any, project_id: str, event: dict[str, Any]) -> dict[st
                 int(bool(leftovers)),
             ),
         )
-        if not leftovers:
+        # Injected context (hook lookups, AGENTS.md instruction blocks) is kept for provenance
+        # but never indexed: it would crowd real evidence out of search and pointers.
+        if not leftovers and not is_injected_context(safe_body):
             db.execute("INSERT INTO events_fts(event_id,body) VALUES(?,?)", (event_id, safe_body))
         increment_revision(db)
     return {"event_id": event_id, "revision": revision, "inserted": True}
 
 
-def tool_capture_body(payload: dict[str, Any]) -> Any:
-    """PostToolUse evidence: changed files are logged as paths only, never their content."""
-    name = tool_guard.tool_name(payload)
-    if name not in tool_guard.WRITE_TOOLS:
-        return payload.get("tool_response")
-    paths, _ = written(name, tool_guard.tool_input(payload))
+# Keys that name a file in a tool's input or response (Claude Code, Codex, MCP filesystem).
+_PATH_KEYS = ("file_path", "filePath", "notebook_path", "path")
+# Response keys holding a shell's or tool's text output, in display order.
+_OUTPUT_KEYS = ("stdout", "stderr", "output", "result", "error")
+_EXIT_KEYS = ("exit_code", "exitCode", "returncode", "return_code")
+
+
+def _listed(paths: list[str]) -> str:
     shown = sorted({path for path in paths if path})
     if not shown:
-        return "Changed files (paths only): unknown"
-    listed = ", ".join(shown[:MAX_CAPTURED_PATHS])
+        return UNKNOWN_PATHS
     extra = len(shown) - MAX_CAPTURED_PATHS
-    return f"Changed files (paths only): {listed}" + (f", and {extra} more" if extra > 0 else "")
+    return ", ".join(shown[:MAX_CAPTURED_PATHS]) + (f", and {extra} more" if extra > 0 else "")
+
+
+def _response_paths(response: Any) -> list[str]:
+    """File paths a tool response names (top level, or Claude Code's `file` object)."""
+    found: list[str] = []
+    for container in (response, response.get("file") if isinstance(response, dict) else None):
+        if isinstance(container, dict):
+            found.extend(str(container[k]) for k in _PATH_KEYS if isinstance(container.get(k), str))
+    return found
+
+
+def _text_blocks(value: list[Any]) -> str:
+    return "\n".join(
+        block["text"] if isinstance(block, dict) and isinstance(block.get("text"), str) else ""
+        for block in value
+    ).strip()
+
+
+def _result_text(response: Any) -> str:
+    """The readable output of a tool response; empty when it has none."""
+    if response is None or response == {} or response == []:
+        return ""
+    if isinstance(response, str):
+        return response
+    if isinstance(response, list):
+        return _text_blocks(response) or json.dumps(response, ensure_ascii=False)
+    if isinstance(response, dict):
+        parts = [response[k] for k in _OUTPUT_KEYS if isinstance(response.get(k), str)]
+        if any(parts):
+            return "\n".join(part for part in parts if part)
+        content = response.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list) and _text_blocks(content):
+            return _text_blocks(content)
+        file = response.get("file")
+        if isinstance(file, dict) and isinstance(file.get("content"), str):
+            return file["content"]
+    return json.dumps(response, ensure_ascii=False)
+
+
+def _status(response: Any) -> str | None:
+    if not isinstance(response, dict):
+        return None
+    for key in _EXIT_KEYS:
+        value = response.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return f"exit {value}"
+    if response.get("is_error") is True or response.get("isError") is True:
+        return "error"
+    if response.get("interrupted") is True:
+        return "interrupted"
+    return None
+
+
+def capped_bytes(text: str, limit: int = TOOL_RESULT_CAP) -> str:
+    """Redacted `text` cut to at most `limit` UTF-8 bytes, with a note of what was left out.
+
+    Redaction comes first so a cut never splits a secret into an unrecognisable piece, and the
+    cut never lands inside a redaction marker. A text whose redaction would leave a secret
+    (record_event then quarantines the whole event) is returned whole and unredacted, so the
+    quarantine check still sees the finding.
+    """
+    safe = redact_secrets(text)
+    if secret_leftovers(text, safe):
+        return text
+    data = safe.encode("utf-8")
+    if len(data) <= limit:
+        return safe
+    head = data[:limit].decode("utf-8", errors="ignore")
+    head = head[: marker_safe_cut(safe, len(head))]
+    omitted = len(data) - len(head.encode("utf-8"))
+    return f"{head}\n[... {omitted} more bytes not stored by project-context ...]"
+
+
+def tool_summary(raw_name: Any, tool_input: Any, response: Any) -> str:
+    """The one stored form of a tool event: never whole file contents or full output.
+
+    Write tools keep only their changed paths. Other tools keep the tool name, the paths they
+    named, the shell command, the exit status or error flag and the first TOOL_RESULT_CAP
+    bytes of the result. Used by the PostToolUse capture and by `slim` (stored rows, whose
+    input is unknown: it passes an empty input and the stored response).
+    """
+    args = tool_input if isinstance(tool_input, dict) else {}
+    name = tool_guard.tool_name({"tool_name": raw_name or ""})
+    if name in tool_guard.WRITE_TOOLS:
+        paths, _ = written(name, args)
+        return CHANGED_FILES_START + _listed([*paths, *_response_paths(response)])
+    lines = [TOOL_SUMMARY_START + (str(raw_name) if raw_name else "unknown")]
+    command = tool_guard.command_text(args) if name in tool_guard.SHELL_TOOLS else ""
+    if command:
+        lines.append("Command: " + capped_bytes(command))
+    paths = [str(args[k]) for k in _PATH_KEYS if isinstance(args.get(k), str) and args[k]]
+    paths.extend(_response_paths(response))
+    if paths:
+        lines.append("Paths: " + _listed(paths))
+    status = _status(response)
+    if status:
+        lines.append("Status: " + status)
+    result = _result_text(response)
+    if result.strip():
+        lines.append("Result: " + capped_bytes(result))
+    return "\n".join(lines)
+
+
+def tool_capture_body(payload: dict[str, Any]) -> str | None:
+    """PostToolUse evidence: a tool_summary; None for a non-write tool with no response."""
+    name = tool_guard.tool_name(payload)
+    response = payload.get("tool_response")
+    if name not in tool_guard.WRITE_TOOLS and response is None:
+        return None
+    return tool_summary(payload.get("tool_name"), tool_guard.tool_input(payload), response)

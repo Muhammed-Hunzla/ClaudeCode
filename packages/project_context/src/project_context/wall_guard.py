@@ -117,7 +117,6 @@ _GIT_CODE_WRITE = "it writes into .git, .gitattributes or .gitmodules, which git
 # Tool-name words that mark a tool (MCP or otherwise) as writing the paths it names.
 _WRITE_WORDS = ("write", "move", "copy", "create", "edit", "rename")
 _COMMAND_VARIABLE_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
-_ENV_SPLIT = ("-S", "--split-string")
 # Allow-list (user decision 2026-12-09): git config keys that never run a command. Setting any
 # other key (filters, drivers, include.path, aliases, programs...) is "can't tell".
 _GIT_SAFE_KEYS = frozenset(
@@ -153,6 +152,12 @@ _COMPLETE_WRITERS = frozenset(
     {"cp", "gcp", "mv", "install", "ln", "tee", "touch", "mkdir", "rmdir", "rm", "chmod"}
     | {"chown", "chgrp", "truncate", "dd", "unlink", "shred"}
 )
+# Interpreters whose first operand is the script they run (python3.12, node, ruby, perl).
+_INTERPRETER = re.compile(r"python[0-9.]*|node|ruby|perl")
+# Options that give code inline (python -c/-m, node -e/-p, ruby -e, perl -e/-E): no script.
+_INLINE_CODE_OPTIONS = frozenset("cmepE")
+# Options that take the next word as their value (python -W/-X, node -r/--require).
+_INTERPRETER_VALUE_OPTIONS = frozenset({"-W", "-X", "-r", "--require", "-I"})
 # Shell assignments, including the append form X+=value (shell_words.ASSIGNMENT has no +=).
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 # Options of any program that read the paths to act on from a file.
@@ -437,6 +442,10 @@ def _word_paths(word: str) -> list[str]:
     if any(char.isspace() for char in word):
         # One path ("my dir/x"), or code and command text ('.read x sub/../y'): scan the
         # embedded paths and every token, and keep the whole word too when it is plain.
+        # A plain absolute path whose folder exists ('/Work/Acme Corp/web') is one path:
+        # its pieces ('/Work/Acme') are not paths the command names.
+        if not _CODE_CHARS & set(word) and _existing_spaced_path(word):
+            return _plain_path(word)
         tokens = [path for token in word.split() for path in _word_paths(token)]
         whole = [] if _CODE_CHARS & set(word) else _plain_path(word)
         return [*_EMBEDDED.findall(word), *tokens, *whole]
@@ -447,6 +456,14 @@ def _word_paths(word: str) -> list[str]:
     if ":" in word:  # src:dst pairs such as docker -v ~/x:/data, scp host:/x
         return [path for part in word.split(":") for path in _word_paths(part)]
     return _plain_path(word)
+
+
+def _existing_spaced_path(word: str) -> bool:
+    """word is an absolute (or ~) path with no line breaks whose parent folder exists."""
+    if "\n" in word or "\r" in word:
+        return False
+    expanded = os.path.expanduser(word)
+    return os.path.isabs(expanded) and os.path.isdir(os.path.dirname(expanded.rstrip("/")))
 
 
 def _plain_path(word: str) -> list[str]:
@@ -725,7 +742,10 @@ def _segment(segment: str, scan: _Scan, depth: int) -> None:
         # perl -e code, curl -c, git init DIR...): every other argument, option value, code
         # word and here-string word is a write only under shared configuration.
         if destinations is None or (name not in _COMPLETE_WRITERS and name not in _READERS):
-            maybe = [arg for arg in args if not _ASSIGNMENT.match(arg)]
+            program = _interpreter_script(name, args)
+            if program is not None and not _shared_tooling(_word_forms([program], scan)):
+                program = None  # only a shared-tooling script is run rather than written
+            maybe = [arg for arg in args if not _ASSIGNMENT.match(arg) and arg is not program]
             maybe += _here_strings(words[1:])  # ed -s a.py <<< 'w FILE'
             scan.found.maybe_writes.extend(_word_forms(maybe, scan))
         elif name == "git":
@@ -785,6 +805,42 @@ def _here_strings(words: list[str]) -> list[str]:
         text = match.group(1) or (words[index + 1] if index + 1 < len(words) else "")
         found.extend(text.split())
     return found
+
+
+def _shared_tooling(forms: list[str]) -> bool:
+    """Every form lies in shared tooling: skills and rules (shared client configuration,
+    ~/.agents/skills) or the environment repository's shared parts."""
+    home = Path.home()
+    roots = [*_shared_config(), home / ".agents/skills", *space_layout.environment_read(home)]
+    return bool(forms) and all(
+        os.path.isabs(form)
+        and any(_within(Path(form), _lineage(Path(form), strict=False), root) for root in roots)
+        for form in forms
+    )
+
+
+def _interpreter_script(name: str, args: list[str]) -> str | None:
+    """The script word an interpreter runs (`python3 [opts] run.py ...`), or None.
+
+    Code given inline (-c, -e, -m and the like) has no script word. The script is still a
+    path the wall checks; it only stops counting as a possible write.
+    """
+    if not _INTERPRETER.fullmatch(name):
+        return None
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        if arg == "--":
+            return args[index] if index < len(args) else None
+        if arg.startswith("-") and len(arg) > 1:
+            if arg.lstrip("-")[:1] in _INLINE_CODE_OPTIONS or arg in ("--eval", "--print"):
+                return None
+            if arg in _INTERPRETER_VALUE_OPTIONS:
+                index += 1  # the option's value is the next word
+            continue
+        return arg
+    return None
 
 
 def _script_files(args: list[str]) -> list[str]:
@@ -1516,6 +1572,7 @@ def _allowed(path: Path, lineage: frozenset[_Key], space: Space, write: bool) ->
         *space_layout.SYSTEM_READ,
         *(home / relative for relative in space_layout.HOME_READ),
         *_shared_config(),
+        *space_layout.environment_read(home),
     ]
     return any(_within(path, lineage, root) for root in read_only)
 

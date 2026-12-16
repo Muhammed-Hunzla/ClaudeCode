@@ -15,6 +15,7 @@ from project_context.extraction import (
     claim_extraction,
     complete_extraction,
 )
+from project_context.routing import publish_context
 
 
 @pytest.fixture
@@ -289,8 +290,6 @@ def test_related_pointer_can_be_switched_off(engine, monkeypatch):
 
 
 def test_link_appears_in_the_wiki_relationships(engine):
-    from project_context.routing import publish_context
-
     e, p = engine
     _a, _b = _linked_pair(e, p)
     path = publish_context(e, p)["path"]

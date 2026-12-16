@@ -1,23 +1,24 @@
 import json
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
+from helpers import make_engine
 
-from project_context.engine import Engine
-
-
-def setup(tmp_path):
-    root = tmp_path / "project"
-    root.mkdir()
-    engine = Engine(tmp_path / "registry")
-    return engine, engine.register(root)["project_id"], root
+from project_context import hooks, maintenance, prompts, storage
+from project_context.hooks import handle_hook
+from project_context.imports import (
+    discover_history,
+    import_export,
+    import_history,
+    import_transcript,
+    transcript_matches_project,
+)
 
 
 def test_codex_dual_formats_preserve_repeated_messages_without_duplicates(tmp_path):
-    from project_context.imports import import_transcript
-
-    engine, project, _ = setup(tmp_path)
+    engine, project, _ = make_engine(tmp_path)
     path = tmp_path / "selected.jsonl"
     rows = [{"type": "session_meta", "payload": {"id": "session"}}]
     for _ in range(2):
@@ -48,9 +49,7 @@ def test_codex_dual_formats_preserve_repeated_messages_without_duplicates(tmp_pa
 
 
 def test_claude_blocks_and_export_status(tmp_path):
-    from project_context.imports import import_export, import_transcript
-
-    engine, project, _ = setup(tmp_path)
+    engine, project, _ = make_engine(tmp_path)
     path = tmp_path / "selected.jsonl"
     path.write_text(
         json.dumps(
@@ -85,7 +84,7 @@ def test_claude_blocks_and_export_status(tmp_path):
 def test_backup_snapshot_and_restore_metadata_and_refuse_overwrite(tmp_path):
     from project_context.operations import backup, restore
 
-    engine, project, root = setup(tmp_path)
+    engine, project, root = make_engine(tmp_path)
     memory = root / ".project-memory"
     (memory / "context").mkdir()
     (memory / "context/index.md").write_text("router")
@@ -104,10 +103,9 @@ def test_backup_snapshot_and_restore_metadata_and_refuse_overwrite(tmp_path):
 
 
 def test_backup_and_restore_never_copy_the_migration_failure_marker(tmp_path):
-    from project_context import storage
     from project_context.operations import backup, restore
 
-    engine, project, root = setup(tmp_path)
+    engine, project, root = make_engine(tmp_path)
     memory = root / ".project-memory"
     marker = memory / storage.MIGRATION_MARKER
     marker.write_text('{"cause": "x", "at": "2000-01-01T00:00:00+00:00"}')
@@ -122,7 +120,7 @@ def test_backup_and_restore_never_copy_the_migration_failure_marker(tmp_path):
 def test_backup_rejects_symlinks_and_restore_invalid_database(tmp_path):
     from project_context.operations import backup, restore
 
-    engine, project, root = setup(tmp_path)
+    engine, project, root = make_engine(tmp_path)
     outside = tmp_path / "private"
     outside.write_text("private")
     link = root / ".project-memory/leak"
@@ -139,9 +137,7 @@ def test_backup_rejects_symlinks_and_restore_invalid_database(tmp_path):
 
 
 def test_codex_appended_response_mirror_does_not_duplicate_prior_event(tmp_path):
-    from project_context.imports import import_transcript
-
-    engine, project, _ = setup(tmp_path)
+    engine, project, _ = make_engine(tmp_path)
     path = tmp_path / "session.jsonl"
     event = {"type": "event_msg", "payload": {"type": "user_message", "message": "hello"}}
     path.write_text(json.dumps(event))
@@ -159,9 +155,7 @@ def test_codex_appended_response_mirror_does_not_duplicate_prior_event(tmp_path)
 
 
 def test_export_retains_source_deletion_revision(tmp_path):
-    from project_context.imports import import_export
-
-    engine, project, _ = setup(tmp_path)
+    engine, project, _ = make_engine(tmp_path)
     path = tmp_path / "messages.json"
     path.write_text(json.dumps([{"id": "m", "text": "retained"}]))
     import_export(engine, project, path, "selected")
@@ -177,7 +171,7 @@ def test_export_retains_source_deletion_revision(tmp_path):
 def test_restore_refuses_target_inside_snapshot(tmp_path):
     from project_context.operations import backup, restore
 
-    engine, project, _ = setup(tmp_path)
+    engine, project, _ = make_engine(tmp_path)
     snapshot = Path(backup(engine, project)["path"])
     with pytest.raises(ValueError, match="inside"):
         restore(snapshot, snapshot / "nested")
@@ -185,9 +179,7 @@ def test_restore_refuses_target_inside_snapshot(tmp_path):
 
 
 def test_history_discovery_isolates_projects_and_imports_matching_only(tmp_path, monkeypatch):
-    from project_context.imports import discover_history, import_history
-
-    engine, project, root = setup(tmp_path)
+    engine, project, root = make_engine(tmp_path)
     other = tmp_path / "other"
     other.mkdir()
     home = tmp_path / "home"
@@ -229,9 +221,7 @@ def test_history_discovery_isolates_projects_and_imports_matching_only(tmp_path,
 
 
 def test_history_discovery_ignores_symlinks_and_unidentified_codex(tmp_path, monkeypatch):
-    from project_context.imports import discover_history
-
-    engine, project, root = setup(tmp_path)
+    engine, project, root = make_engine(tmp_path)
     home = tmp_path / "home"
     monkeypatch.setattr(Path, "home", lambda: home)
     sessions = home / ".codex/sessions"
@@ -248,9 +238,7 @@ def test_history_discovery_ignores_symlinks_and_unidentified_codex(tmp_path, mon
 
 
 def test_incremental_transcript_retries_partial_tail(tmp_path):
-    from project_context.imports import import_transcript
-
-    engine, project, _ = setup(tmp_path)
+    engine, project, _ = make_engine(tmp_path)
     path = tmp_path / "s.jsonl"
     row = {"type": "user", "uuid": "u", "message": {"role": "user", "content": "first"}}
     initial = json.dumps(row) + "\n"
@@ -266,9 +254,7 @@ def test_incremental_transcript_retries_partial_tail(tmp_path):
 
 
 def test_hook_capture_failure_preserves_lookup_and_reports_warning(tmp_path):
-    from project_context.hooks import handle_hook
-
-    engine, project, root = setup(tmp_path)
+    engine, project, root = make_engine(tmp_path)
     engine.record_event(project, {"source": "test", "source_id": "one", "body": "header violet"})
     transcript = tmp_path / "broken.jsonl"
     transcript.write_text("broken json\n")
@@ -289,9 +275,7 @@ def test_hook_capture_failure_preserves_lookup_and_reports_warning(tmp_path):
 
 
 def test_hook_rejects_transcript_from_other_project(tmp_path):
-    from project_context.hooks import handle_hook
-
-    engine, project, root = setup(tmp_path)
+    engine, project, root = make_engine(tmp_path)
     other = tmp_path / "other"
     other.mkdir()
     transcript = tmp_path / "other.jsonl"
@@ -320,11 +304,7 @@ def test_hook_rejects_transcript_from_other_project(tmp_path):
         assert "PRIVATE OTHER" not in str([tuple(r) for r in db.execute("select body from events")])
 
 
-def test_hook_auto_enrolls_confident_workspace_and_captures_stop(tmp_path, monkeypatch):
-    from project_context import hooks
-    from project_context.hooks import handle_hook
-
-    engine = Engine(tmp_path / "registry")
+def test_hook_auto_enrolls_confident_workspace_and_captures_stop(tmp_path, engine, monkeypatch):
     root = tmp_path / "workspace"
     root.mkdir()
     monkeypatch.setattr(hooks, "_unsafe_workspace", lambda path: False)
@@ -356,9 +336,7 @@ def test_hook_auto_enrolls_confident_workspace_and_captures_stop(tmp_path, monke
 
 
 def test_discovery_parent_project_does_not_absorb_nested_project(tmp_path, monkeypatch):
-    from project_context.imports import discover_history
-
-    engine, project, root = setup(tmp_path)
+    engine, project, root = make_engine(tmp_path)
     nested = root / "nested"
     nested.mkdir()
     nested_id = engine.register(nested)["project_id"]
@@ -373,20 +351,15 @@ def test_discovery_parent_project_does_not_absorb_nested_project(tmp_path, monke
     assert len(discover_history(engine, nested_id)) == 1
 
 
-def test_claude_hook_configures_only_verified_enrolled_project(tmp_path):
-    from project_context.hooks import handle_hook
-
-    engine, _, root = setup(tmp_path)
+def test_claude_hook_leaves_project_local_settings_alone(tmp_path):
+    engine, _, root = make_engine(tmp_path)
     handle_hook(engine, "claude-code", {"session_id": "s", "cwd": str(root), "prompt": "hello"})
-    path = root / ".claude/settings.local.json"
-    assert json.loads(path.read_text())["enabledPlugins"]["claude-mem@thedotmack"] is False
+    assert not (root / ".claude/settings.local.json").exists()
     assert not (tmp_path / ".claude/settings.local.json").exists()
 
 
 def test_hook_binding_followup_without_cwd_and_prompt_path_override(tmp_path):
-    from project_context.hooks import handle_hook
-
-    engine, project, root = setup(tmp_path)
+    engine, project, root = make_engine(tmp_path)
     other = tmp_path / "other"
     other.mkdir()
     other_id = engine.register(other)["project_id"]
@@ -405,9 +378,7 @@ def test_hook_binding_followup_without_cwd_and_prompt_path_override(tmp_path):
 
 
 def test_unresolved_hook_metadata_receipt_and_stop_repeats(tmp_path):
-    from project_context.hooks import handle_hook
-
-    engine, project, root = setup(tmp_path)
+    engine, project, root = make_engine(tmp_path)
     result = handle_hook(
         engine, "codex", {"session_id": "unresolved", "prompt": "PRIVATE QUESTION"}
     )
@@ -442,9 +413,7 @@ def test_generated_chat_workspace_is_not_auto_enrolled(tmp_path, monkeypatch):
 
 
 def test_export_upstream_revision_replay_cannot_revert_latest(tmp_path):
-    from project_context.imports import import_export
-
-    engine, project, _ = setup(tmp_path)
+    engine, project, _ = make_engine(tmp_path)
     path = tmp_path / "messages.json"
     for revision, body in [(1, "A"), (2, "B"), (3, "A")]:
         path.write_text(json.dumps([{"id": "m", "text": body, "revision": revision}]))
@@ -456,9 +425,7 @@ def test_export_upstream_revision_replay_cannot_revert_latest(tmp_path):
 
 
 def test_transcript_excludes_analysis_channels_even_when_type_is_message(tmp_path):
-    from project_context.imports import import_transcript
-
-    engine, project, _ = setup(tmp_path)
+    engine, project, _ = make_engine(tmp_path)
     path = tmp_path / "analysis.jsonl"
     rows = [
         {
@@ -500,9 +467,7 @@ def test_transcript_excludes_analysis_channels_even_when_type_is_message(tmp_pat
 
 
 def test_claude_same_uuid_reversion_has_distinct_source_position(tmp_path):
-    from project_context.imports import import_transcript
-
-    engine, project, _ = setup(tmp_path)
+    engine, project, _ = make_engine(tmp_path)
     path = tmp_path / "s.jsonl"
     path.write_text(
         "\n".join(
@@ -517,9 +482,7 @@ def test_claude_same_uuid_reversion_has_distinct_source_position(tmp_path):
 
 
 def test_generic_export_excludes_hidden_channels_and_reports_omitted(tmp_path):
-    from project_context.imports import import_export
-
-    engine, project, _ = setup(tmp_path)
+    engine, project, _ = make_engine(tmp_path)
     path = tmp_path / "export.json"
     path.write_text(
         json.dumps(
@@ -538,9 +501,7 @@ def test_generic_export_excludes_hidden_channels_and_reports_omitted(tmp_path):
 
 
 def test_import_preserves_historical_branch_and_unknown_branch(tmp_path):
-    from project_context.imports import import_transcript
-
-    engine, project, _ = setup(tmp_path)
+    engine, project, _ = make_engine(tmp_path)
     engine.record_session_scope(project, "claude-code", "s", "live-branch", "/live")
     claude = tmp_path / "claude.jsonl"
     claude.write_text(
@@ -599,11 +560,7 @@ def test_import_preserves_historical_branch_and_unknown_branch(tmp_path):
 
 
 def test_hook_derives_git_branch_scope_and_captures_native_output(tmp_path):
-    import subprocess
-
-    from project_context.hooks import handle_hook
-
-    engine, project, root = setup(tmp_path)
+    engine, project, root = make_engine(tmp_path)
     subprocess.run(
         ["git", "-C", str(root), "init", "-b", "feature"], check=True, capture_output=True
     )
@@ -629,10 +586,7 @@ def test_hook_derives_git_branch_scope_and_captures_native_output(tmp_path):
 
 
 def test_hook_conservative_named_project_override_and_maintenance(tmp_path, monkeypatch):
-    from project_context import maintenance
-    from project_context.hooks import handle_hook
-
-    engine, _project, root = setup(tmp_path)
+    engine, _project, root = make_engine(tmp_path)
     other = tmp_path / "other"
     other.mkdir()
     other_id = engine.register(other, "Orion")["project_id"]
@@ -670,9 +624,7 @@ def test_hook_conservative_named_project_override_and_maintenance(tmp_path, monk
 def test_hook_prepare_write_failure_uses_read_only_existing_evidence(
     tmp_path, read_only_store_during_lookup
 ):
-    from project_context.hooks import handle_hook
-
-    engine, project, root = setup(tmp_path)
+    engine, project, root = make_engine(tmp_path)
     engine.record_event(
         project, {"source": "test", "source_id": "fact", "body": "navigation violet"}
     )
@@ -690,13 +642,10 @@ def test_hook_prepare_write_failure_uses_read_only_existing_evidence(
 
 
 def test_hook_delivery_audit_failure_does_not_discard_prepared_evidence(tmp_path, monkeypatch):
-    from project_context.hooks import handle_hook
-
-    engine, project, root = setup(tmp_path)
+    engine, project, root = make_engine(tmp_path)
     engine.record_event(
         project, {"source": "test", "source_id": "fact", "body": "navigation violet"}
     )
-    from project_context import prompts
 
     # The hook's lookup is prompts.prepare_pointers now; lock the store right after it.
     prepare = prompts.prepare_pointers
@@ -726,9 +675,7 @@ def test_hook_delivery_audit_failure_does_not_discard_prepared_evidence(tmp_path
 
 
 def test_bound_projectless_transcript_matches_native_session(tmp_path):
-    from project_context.imports import transcript_matches_project
-
-    engine, project, _root = setup(tmp_path)
+    engine, project, _root = make_engine(tmp_path)
     workspace = tmp_path / "chat-folder"
     workspace.mkdir()
     path = workspace / "session.jsonl"
@@ -753,9 +700,7 @@ def test_bound_projectless_transcript_matches_native_session(tmp_path):
 
 
 def test_claude_meta_compact_and_sidechain_rows_are_not_user_evidence(tmp_path):
-    from project_context.imports import import_transcript
-
-    engine, project, _ = setup(tmp_path)
+    engine, project, _ = make_engine(tmp_path)
     path = tmp_path / "meta.jsonl"
 
     def row(uuid, text, **flags):
@@ -784,13 +729,9 @@ def test_claude_meta_compact_and_sidechain_rows_are_not_user_evidence(tmp_path):
     assert bodies == ["What the user actually typed"]
 
 
-def test_claude_history_found_for_roots_with_dots_and_underscores(tmp_path, monkeypatch):
-    from project_context.engine import Engine
-    from project_context.imports import discover_history
-
+def test_claude_history_found_for_roots_with_dots_and_underscores(tmp_path, engine, monkeypatch):
     root = tmp_path / "my_app.v2"
     root.mkdir()
-    engine = Engine(tmp_path / "registry")
     project = engine.register(root)["project_id"]
     home = tmp_path / "home"
     monkeypatch.setattr(Path, "home", lambda: home)
@@ -805,9 +746,7 @@ def test_claude_history_found_for_roots_with_dots_and_underscores(tmp_path, monk
 
 
 def test_codex_host_injected_context_is_not_user_evidence(tmp_path):
-    from project_context.imports import import_transcript
-
-    engine, project, _ = setup(tmp_path)
+    engine, project, _ = make_engine(tmp_path)
     path = tmp_path / "codex.jsonl"
 
     def said(text, role="user"):

@@ -5,9 +5,9 @@ import sqlite3
 import time
 
 import pytest
+from helpers import make_engine
 
 from project_context import code_graph, docs_index, retrieval
-from project_context.engine import Engine
 from project_context.retrieval import Pointer
 
 GRAPH = {
@@ -46,13 +46,6 @@ GRAPH = {
     ],
     "tour": [],
 }
-
-
-def make_engine(tmp_path):
-    root = tmp_path / "project"
-    root.mkdir()
-    engine = Engine(tmp_path / "registry")
-    return engine, engine.register(root)["project_id"], root
 
 
 def write_graph(root, graph=GRAPH, name=".ua/knowledge-graph.json"):

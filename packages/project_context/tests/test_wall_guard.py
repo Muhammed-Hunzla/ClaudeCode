@@ -135,6 +135,7 @@ def test_literal_quotes_and_plain_commands_are_parseable():
 @pytest.mark.parametrize(
     "command",
     [
+        # was test_builtins_that_evaluate_stored_text_are_unparseable
         "let a",
         "read 'x[a]' <<< 1",
         "read line",
@@ -174,15 +175,104 @@ def test_literal_quotes_and_plain_commands_are_parseable():
         "bash -c 'let a'",
         "((a))",
         "[[ a -eq 0 ]]",
+        # was test_stdin_argument_runners_git_aliases_and_awk_pipes_are_unparseable
+        "echo /w/beta/x | xargs cat",
+        "xargs cat < list.txt",
+        "parallel cat ::: a b",
+        "git -c 'alias.x=!cat /w/beta/x' x",
+        "git -c alias.x=!ls x",
+        "awk 'BEGIN { system(\"cat /w/beta/x\") }'",
+        "awk '{ print | \"sh\" }' f",
+        "awk 'BEGIN { \"cat /w/beta/x\" | getline l }'",
+        # was test_round_two_runners_are_unparseable
+        "awk 'BEGIN{system (\"cat x\")}'",
+        "awk -e 'BEGIN{system\t(\"cat x\")}'",
+        "fish -C 'cat $X'",
+        "fish --command 'cat $X'",
+        "fish --init-command 'cat $X'",
+        "fish --command='cat $X'",
+        "git config alias.z '!cat /w/beta/x'",
+        "git config --global core.sshCommand 'ssh -i x'",
+        "git config diff.x.textconv cat",
+        "git config core.pager less",
+        "git config credential.helper store",
+        "git --config-env=core.pager=X log",
+        "git --config-env core.pager=X log",
+        "git -c Alias.z='!cat x' z",
+        "git -c alias.z=' !cat x' z",
+        "GIT_EXTERNAL_DIFF='cat /w/beta/x;:' git diff",
+        "GIT_PAGER=cat git log",
+        "export GIT_SSH_COMMAND='ssh -F x'; git fetch",
+        "PAGER='less' git log",
+        "EDITOR=vim git commit",
+        # was test_round_three_git_config_and_variables_are_unparseable
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0='!cat x' git z",
+        "GIT_CONFIG_KEY_0=alias.z git z",
+        "GIT_CONFIG_PARAMETERS=\"'alias.z'='!cat x'\" git z",
+        "git -c include.path=/tmp/e.cfg z",
+        "git -c filter.f.clean='cat x' add .",
+        "git -c credential.https://x.helper='!cat x' fetch",
+        "git -c gpg.ssh.program=x commit",
+        "git -c core.gitProxy=x fetch",
+        "git -c remote.origin.uploadpack=x fetch",
+        "git -c merge.m.driver=x merge b",
+        "git config submodule.s.update '!cat x'",
+        "git config --add filter.f.smudge x",
+        "git config --replace-all include.path x",
+        "git config --global --file x core.hooksPath h",
+        "git config set merge.m.driver x",
+        "git config --rename-section foo alias",
+        "git -c user.name='!x' commit",
+        "GIT_SEQUENCE_EDITOR='cat x' git rebase -i HEAD~1",
+        "VISUAL='cat x' git commit",
+        "GIT_PROXY_COMMAND=x git fetch",
+        "BASH_ENV=e.sh bash -c true",
+        "ENV=e.sh sh -c true",
+        "fish -C 'cat $X' -c true",
+        # was test_round_four_git_redirection_is_unparseable
+        "git --attr-source HEAD -c alias.z='!cat x' z",
+        "git --list-cmds=main -c alias.z='!cat x' z",
+        "git --no-pager -p -c alias.z='!cat x' z",
+        "git -C ../.. -c alias.z='!cat x' z",
+        "git --namespace n --super-prefix p -c include.path=x z",
+        "git config -e",
+        "git config --edit",
+        "git config --global edit",
+        "git -C ../.. config alias.x '!cat x'",
+        "git --git-dir=.git config alias.x '!cat x'",
+        *(
+            name + "=/tmp/x git z"
+            for name in (
+                "GIT_EXEC_PATH",
+                "GIT_CONFIG_GLOBAL",
+                "GIT_CONFIG_SYSTEM",
+                "GIT_CONFIG",
+                "GIT_CONFIG_NOSYSTEM",
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_TEMPLATE_DIR",
+                "HOME",
+                "XDG_CONFIG_HOME",
+            )
+        ),
+        "export GIT_DIR=/tmp/r; git log",
+        "printf '[alias]\\n\\tz = !cat x\\n' >> .git/config; git z",
+        "echo x > ./.git/hooks/pre-commit",
+        "tee -a .git/config < f",
+        "cp evil .git/hooks/post-checkout",
+        "mv f .gitattributes",
+        "cat x > sub/.gitmodules",
+        "cd .git && tee config < f",
     ],
 )
-def test_builtins_that_evaluate_stored_text_are_unparseable(command):
+def test_unparseable_commands_are_refused(command):
     assert _shell(command).unparseable is not None
 
 
 @pytest.mark.parametrize(
     "command",
     [
+        # was test_harmless_uses_of_those_words_stay_parseable
         "export X=1",
         "export X",
         "printf '%s' x",
@@ -191,9 +281,42 @@ def test_builtins_that_evaluate_stored_text_are_unparseable(command):
         "test -f a",
         "git commit -m read",
         "grep -r source .",
+        # was test_plain_git_config_and_awk_stay_parseable
+        "git -c color.ui=always log",
+        "awk -F '|' '{ print $1 }' f",
+        "awk '{ print }' f",
+        # was test_xargs_as_an_argument_and_plain_git_config_stay_parseable
+        "grep xargs f",
+        "echo parallel",
+        "git log --grep=xargs",
+        "git config user.name x",
+        # was test_safe_git_config_and_config_reads_stay_parseable
+        "git -c user.name=x commit",
+        "git config user.email x",
+        "git -c color.ui=always -c advice.detachedHead=false log",
+        "git config --global init.defaultBranch main",
+        "git config --get alias.z",
+        "git config -l",
+        "git config --list --show-origin",
+        "git config alias.z",
+        "git config --unset alias.z",
+        "git config get core.pager",
+        # was test_reading_git_files_stays_parseable
+        "cat .git/config",
+        "grep -r x .git/hooks/",
+        "ls .git/hooks",
+        "git log",
+        "cat .gitattributes",
+        # was test_reading_or_naming_git_files_without_writing_stays_parseable
+        "cat < .git/config",
+        "cd .git && ls",
+        "git add .gitattributes",
+        "git status",
+        "ls .GIT/hooks",
+        "echo x > notes.git/x",
     ],
 )
-def test_harmless_uses_of_those_words_stay_parseable(command):
+def test_ordinary_commands_stay_parseable(command):
     assert _shell(command).unparseable is None
 
 
@@ -335,18 +458,6 @@ def test_a_shell_running_a_script_file_is_parseable():
     assert _in_cwd("./script.sh") in found.paths
 
 
-@pytest.mark.parametrize(
-    "command, expected",
-    [
-        ("sqlite3 db '.read /w/beta/x'", "/w/beta/x"),
-        ("cat ../../Beta/x\\ y", _in_cwd("../../Beta/x")),
-        ("cat 'my dir/x'", _in_cwd("my dir/x")),
-    ],
-)
-def test_words_with_spaces_are_scanned_for_embedded_paths(command, expected):
-    assert expected in _shell(command).paths
-
-
 def test_globs_match_dot_and_dot_dot_like_bash(tree):
     cwd = str(tree / "Acme" / "repo")
     for command in ("cat .?/.?/Beta/secret.txt", "cat .[.]/.[.]/Beta/secret.txt"):
@@ -370,31 +481,6 @@ def test_globs_match_dot_and_dot_dot_like_bash(tree):
 )
 def test_file_urls_at_files_and_colon_pairs_are_paths(command, expected):
     assert os.path.expanduser(expected) in _shell(command).paths
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "echo /w/beta/x | xargs cat",
-        "xargs cat < list.txt",
-        "parallel cat ::: a b",
-        "git -c 'alias.x=!cat /w/beta/x' x",
-        "git -c alias.x=!ls x",
-        "awk 'BEGIN { system(\"cat /w/beta/x\") }'",
-        "awk '{ print | \"sh\" }' f",
-        "awk 'BEGIN { \"cat /w/beta/x\" | getline l }'",
-    ],
-)
-def test_stdin_argument_runners_git_aliases_and_awk_pipes_are_unparseable(command):
-    assert _shell(command).unparseable is not None
-
-
-@pytest.mark.parametrize(
-    "command",
-    ["git -c color.ui=always log", "awk -F '|' '{ print $1 }' f", "awk '{ print }' f"],
-)
-def test_plain_git_config_and_awk_stay_parseable(command):
-    assert _shell(command).unparseable is None
 
 
 def test_glob_tool_relative_pattern_reports_its_literal_form(tree):
@@ -435,15 +521,20 @@ def test_option_values_after_a_cd_are_paths():
 @pytest.mark.parametrize(
     "command, expected",
     [
+        # was test_words_with_spaces_are_scanned_for_embedded_paths
+        ("sqlite3 db '.read /w/beta/x'", "/w/beta/x"),
+        ("cat ../../Beta/x\\ y", _in_cwd("../../Beta/x")),
+        ("cat 'my dir/x'", _in_cwd("my dir/x")),
+        # was test_every_token_of_a_spaced_word_and_env_split_strings_are_scanned
         ("sqlite3 db '.read x/y sub/../../../Beta/x'", _in_cwd("sub/../../../Beta/x")),
         ("env -S 'cat x/y sub/../../../Beta/x'", _in_cwd("sub/../../../Beta/x")),
         ("env -S'cat /w/beta/x'", "/w/beta/x"),
         ("env --split-string='cat /w/beta/x'", "/w/beta/x"),
         ("env -i --split-string 'cat /w/beta/x'", "/w/beta/x"),
-        ("env -L root -S 'cat /w/beta/x'", "/w/beta/x"),  # BSD -L USER
+        ("env -L root -S 'cat /w/beta/x'", "/w/beta/x"),  # BSD -L USER,
     ],
 )
-def test_every_token_of_a_spaced_word_and_env_split_strings_are_scanned(command, expected):
+def test_embedded_paths_are_scanned(command, expected):
     assert expected in _shell(command).paths
 
 
@@ -487,45 +578,9 @@ def test_percent_encoded_path_words_report_raw_and_decoded_forms():
     assert {"/w/%42eta/x", "/w/Beta/x"} <= set(paths)
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        "awk 'BEGIN{system (\"cat x\")}'",
-        "awk -e 'BEGIN{system\t(\"cat x\")}'",
-        "fish -C 'cat $X'",
-        "fish --command 'cat $X'",
-        "fish --init-command 'cat $X'",
-        "fish --command='cat $X'",
-        "git config alias.z '!cat /w/beta/x'",
-        "git config --global core.sshCommand 'ssh -i x'",
-        "git config diff.x.textconv cat",
-        "git config core.pager less",
-        "git config credential.helper store",
-        "git --config-env=core.pager=X log",
-        "git --config-env core.pager=X log",
-        "git -c Alias.z='!cat x' z",
-        "git -c alias.z=' !cat x' z",
-        "GIT_EXTERNAL_DIFF='cat /w/beta/x;:' git diff",
-        "GIT_PAGER=cat git log",
-        "export GIT_SSH_COMMAND='ssh -F x'; git fetch",
-        "PAGER='less' git log",
-        "EDITOR=vim git commit",
-    ],
-)
-def test_round_two_runners_are_unparseable(command):
-    assert _shell(command).unparseable is not None
-
-
 def test_fish_command_scripts_are_scanned():
     assert "/w/beta/x" in _shell("fish -C 'cat /w/beta/x'").paths
     assert "/w/beta/x" in _shell("fish --command 'cat /w/beta/x'").paths
-
-
-@pytest.mark.parametrize(
-    "command", ["grep xargs f", "echo parallel", "git log --grep=xargs", "git config user.name x"]
-)
-def test_xargs_as_an_argument_and_plain_git_config_stay_parseable(command):
-    assert _shell(command).unparseable is None
 
 
 @pytest.mark.parametrize("command", ["sudo xargs cat", "ls | nice parallel cat", "a && xargs"])
@@ -565,58 +620,6 @@ def test_relative_paths_inside_code_words_are_reported(command):
     assert _in_cwd("sub/../../../Beta/x") in _shell(command).paths
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.z GIT_CONFIG_VALUE_0='!cat x' git z",
-        "GIT_CONFIG_KEY_0=alias.z git z",
-        "GIT_CONFIG_PARAMETERS=\"'alias.z'='!cat x'\" git z",
-        "git -c include.path=/tmp/e.cfg z",
-        "git -c filter.f.clean='cat x' add .",
-        "git -c credential.https://x.helper='!cat x' fetch",
-        "git -c gpg.ssh.program=x commit",
-        "git -c core.gitProxy=x fetch",
-        "git -c remote.origin.uploadpack=x fetch",
-        "git -c merge.m.driver=x merge b",
-        "git config submodule.s.update '!cat x'",
-        "git config --add filter.f.smudge x",
-        "git config --replace-all include.path x",
-        "git config --global --file x core.hooksPath h",
-        "git config set merge.m.driver x",
-        "git config --rename-section foo alias",
-        "git -c user.name='!x' commit",
-        "git --config-env core.pager=X log",
-        "GIT_SEQUENCE_EDITOR='cat x' git rebase -i HEAD~1",
-        "VISUAL='cat x' git commit",
-        "GIT_PROXY_COMMAND=x git fetch",
-        "BASH_ENV=e.sh bash -c true",
-        "ENV=e.sh sh -c true",
-        "fish -C 'cat $X' -c true",
-    ],
-)
-def test_round_three_git_config_and_variables_are_unparseable(command):
-    assert _shell(command).unparseable is not None
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "git -c user.name=x commit",
-        "git config user.email x",
-        "git -c color.ui=always -c advice.detachedHead=false log",
-        "git config --global init.defaultBranch main",
-        "git config --get alias.z",
-        "git config -l",
-        "git config --list --show-origin",
-        "git config alias.z",
-        "git config --unset alias.z",
-        "git config get core.pager",
-    ],
-)
-def test_safe_git_config_and_config_reads_stay_parseable(command):
-    assert _shell(command).unparseable is None
-
-
 def test_every_fish_script_is_scanned():
     found = _shell("fish -C 'cat /w/beta/a' -c 'cat /w/beta/b'")
     assert {"/w/beta/a", "/w/beta/b"} <= set(found.paths)
@@ -642,56 +645,6 @@ def test_value_options_do_not_hide_shell_scripts(command):
 
 def test_fish_value_options_still_detect_variables():
     assert "$" in _shell("fish -d all -c 'cat $HOME/x'").unparseable
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "git --attr-source HEAD -c alias.z='!cat x' z",
-        "git --list-cmds=main -c alias.z='!cat x' z",
-        "git --no-pager -p -c alias.z='!cat x' z",
-        "git -C ../.. -c alias.z='!cat x' z",
-        "git --namespace n --super-prefix p -c include.path=x z",
-        "git config -e",
-        "git config --edit",
-        "git config --global edit",
-        "git -C ../.. config alias.x '!cat x'",
-        "git --git-dir=.git config alias.x '!cat x'",
-        *(
-            name + "=/tmp/x git z"
-            for name in (
-                "GIT_EXEC_PATH",
-                "GIT_CONFIG_GLOBAL",
-                "GIT_CONFIG_SYSTEM",
-                "GIT_CONFIG",
-                "GIT_CONFIG_NOSYSTEM",
-                "GIT_DIR",
-                "GIT_WORK_TREE",
-                "GIT_TEMPLATE_DIR",
-                "HOME",
-                "XDG_CONFIG_HOME",
-            )
-        ),
-        "export GIT_DIR=/tmp/r; git log",
-        "printf '[alias]\\n\\tz = !cat x\\n' >> .git/config; git z",
-        "echo x > ./.git/hooks/pre-commit",
-        "tee -a .git/config < f",
-        "cp evil .git/hooks/post-checkout",
-        "mv f .gitattributes",
-        "cat x > sub/.gitmodules",
-        "cd .git && tee config < f",
-    ],
-)
-def test_round_four_git_redirection_is_unparseable(command):
-    assert _shell(command).unparseable is not None
-
-
-@pytest.mark.parametrize(
-    "command",
-    ["cat .git/config", "grep -r x .git/hooks/", "ls .git/hooks", "git log", "cat .gitattributes"],
-)
-def test_reading_git_files_stays_parseable(command):
-    assert _shell(command).unparseable is None
 
 
 @pytest.mark.parametrize(
@@ -743,22 +696,6 @@ def test_write_tools_on_git_code_files_are_unparseable(tool, args):
 )
 def test_round_five_writes_into_git_are_unparseable(command):
     assert "git" in _shell(command).unparseable
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "cat .git/config",
-        "cat < .git/config",
-        "cd .git && ls",
-        "git add .gitattributes",
-        "git status",
-        "ls .GIT/hooks",
-        "echo x > notes.git/x",
-    ],
-)
-def test_reading_or_naming_git_files_without_writing_stays_parseable(command):
-    assert _shell(command).unparseable is None
 
 
 @pytest.mark.parametrize(
@@ -1342,51 +1279,6 @@ def test_link_walks_past_the_limit_are_unparseable(work_spaces, acme, monkeypatc
     assert RUNTIME in reason and "too many files" in reason
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        "cat a.py > ~/.claude/hooks/x.sh",
-        "cat a.py >> ~/.gitconfig",
-        "echo x &> ~/.cargo/registry/y",
-        "echo x 2> ~/.cargo/registry/y",
-        "echo x >| ~/.gitconfig",
-        "cp a.py ~/.local/bin/git",
-        "mv a.py ~/.local/bin/git",
-        "install a.py ~/.local/bin/git",
-        "rsync a.py ~/.local/bin/git",
-        "ln -s a.py ~/.local/bin/git",
-        "echo x | tee ~/.claude/skills/tdd/SKILL.md",
-        "touch ~/.claude/CLAUDE.md",
-        "mkdir -p ~/.claude/hooks/new",
-        "rm ~/.claude/rules/x.md",
-        "chmod +x ~/.claude/hooks/x.sh",
-        "dd if=a.py of=/usr/local/x",  # of=~/x is already runtime expansion
-        "sed -i '' s/a/b/ ~/.gitconfig",
-        "perl -pi -e s/a/b/ ~/.gitconfig",
-        "cp a.py /usr/local/bin/x",
-        "bash -lc 'cp a.py ~/.gitconfig'",
-    ],
-)
-def test_shell_writes_into_read_only_paths_are_denied(work_spaces, acme, command):
-    reason = wall_guard.check(call("Bash", work_spaces.acme / "repo", command=command), acme)
-    assert reason and "outside company space" in reason, reason
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "cat ~/.gitconfig",
-        "ls ~/.claude/skills",
-        "head -5 ~/.claude/CLAUDE.md",
-        "/usr/bin/git status 2>/dev/null",
-        "grep -r x ~/.cargo/registry",
-        "bash -lc 'cat ~/.gitconfig'",
-    ],
-)
-def test_shell_reads_keep_the_read_list(work_spaces, acme, command):
-    assert wall_guard.check(call("Bash", work_spaces.acme / "repo", command=command), acme) is None
-
-
 def test_known_writers_write_only_their_destinations(work_spaces, acme):
     # Fix round 2: a copy's source is only read; its destination is the write.
     repo = work_spaces.acme / "repo"
@@ -1646,6 +1538,14 @@ def test_mcp_deep_scan_strips_splits_and_joins_relative_paths(work_spaces, acme,
 @pytest.mark.parametrize(
     "command",
     [
+        # was test_shell_reads_keep_the_read_list
+        "cat ~/.gitconfig",
+        "ls ~/.claude/skills",
+        "head -5 ~/.claude/CLAUDE.md",
+        "/usr/bin/git status 2>/dev/null",
+        "grep -r x ~/.cargo/registry",
+        "bash -lc 'cat ~/.gitconfig'",
+        # was test_unknown_programs_read_toolchain_paths
         "cp ~/.gitconfig notes.txt",
         "gcc -I/usr/include -o a a.c",
         "cc -isysroot /Applications/Xcode.app/Contents/Developer/x a.c",
@@ -1657,39 +1557,11 @@ def test_mcp_deep_scan_strips_splits_and_joins_relative_paths(work_spaces, acme,
         "sort /usr/share/dict/words",
         "/opt/homebrew/bin/python3 -m pytest",
         "make PREFIX=/usr/local",  # assignment values are reads
-        "npm install -g left-pad",  # documented limit: global installs name no path
+        "npm install -g left-pad",  # documented limit: global installs name no path,
     ],
 )
-def test_unknown_programs_read_toolchain_paths(work_spaces, acme, command):
+def test_shell_read_commands_are_allowed(work_spaces, acme, command):
     assert wall_guard.check(call("Bash", work_spaces.acme / "repo", command=command), acme) is None
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "python3 w.py ~/.claude/CLAUDE.md",
-        "node w.js ~/.gitconfig",
-        "./build.sh ~/.local/bin/tool",
-        "python3 w.py ~/.claude/skills/tdd/SKILL.md",
-        "curl -o ~/.claude/hooks/x https://example.invalid",
-        "curl -sSo ~/.claude/hooks/x https://example.invalid",
-        "wget -O ~/.claude/hooks/x https://example.invalid",
-        "wget -P ~/.claude/hooks https://example.invalid",
-        "unzip x.zip -d ~/.claude/skills",
-        "tar -xf x.tar -C ~/.claude/skills",
-        "tar -czf ~/.claude/x.tgz .",
-        "tar czf ~/.claude/x.tgz .",
-        "pip install --target ~/.local/bin x",
-        "npm install --prefix ~/.local/bin x",
-        "cp -t ~/.claude/skills a.py",
-        "rsync -a src/ ~/.claude/skills/x/",
-        "install -d ~/.claude/hooks/x",
-        "truncate -s 0 ~/.gitconfig",
-    ],
-)
-def test_writes_into_shared_configuration_are_denied(work_spaces, acme, command):
-    reason = wall_guard.check(call("Bash", work_spaces.acme / "repo", command=command), acme)
-    assert reason and "outside company space" in reason, reason
 
 
 # --- Task 14 fix round 3 ---
@@ -1874,6 +1746,47 @@ def test_more_path_lists_from_files_are_unparseable(work_spaces, acme, command):
 @pytest.mark.parametrize(
     "command",
     [
+        # was test_shell_writes_into_read_only_paths_are_denied
+        "cat a.py > ~/.claude/hooks/x.sh",
+        "cat a.py >> ~/.gitconfig",
+        "echo x &> ~/.cargo/registry/y",
+        "echo x 2> ~/.cargo/registry/y",
+        "echo x >| ~/.gitconfig",
+        "cp a.py ~/.local/bin/git",
+        "mv a.py ~/.local/bin/git",
+        "install a.py ~/.local/bin/git",
+        "rsync a.py ~/.local/bin/git",
+        "ln -s a.py ~/.local/bin/git",
+        "echo x | tee ~/.claude/skills/tdd/SKILL.md",
+        "touch ~/.claude/CLAUDE.md",
+        "mkdir -p ~/.claude/hooks/new",
+        "rm ~/.claude/rules/x.md",
+        "chmod +x ~/.claude/hooks/x.sh",
+        "dd if=a.py of=/usr/local/x",  # of=~/x is already runtime expansion
+        "sed -i '' s/a/b/ ~/.gitconfig",
+        "perl -pi -e s/a/b/ ~/.gitconfig",
+        "cp a.py /usr/local/bin/x",
+        "bash -lc 'cp a.py ~/.gitconfig'",
+        # was test_writes_into_shared_configuration_are_denied
+        "python3 w.py ~/.claude/CLAUDE.md",
+        "node w.js ~/.gitconfig",
+        "./build.sh ~/.local/bin/tool",
+        "python3 w.py ~/.claude/skills/tdd/SKILL.md",
+        "curl -o ~/.claude/hooks/x https://example.invalid",
+        "curl -sSo ~/.claude/hooks/x https://example.invalid",
+        "wget -O ~/.claude/hooks/x https://example.invalid",
+        "wget -P ~/.claude/hooks https://example.invalid",
+        "unzip x.zip -d ~/.claude/skills",
+        "tar -xf x.tar -C ~/.claude/skills",
+        "tar -czf ~/.claude/x.tgz .",
+        "tar czf ~/.claude/x.tgz .",
+        "pip install --target ~/.local/bin x",
+        "npm install --prefix ~/.local/bin x",
+        "cp -t ~/.claude/skills a.py",
+        "rsync -a src/ ~/.claude/skills/x/",
+        "install -d ~/.claude/hooks/x",
+        "truncate -s 0 ~/.gitconfig",
+        # was test_moved_and_hard_linked_sources_are_writes
         "mv ~/.claude/CLAUDE.md notes.md",
         "mv ~/.claude/hooks .",
         "mv -t . ~/.claude/CLAUDE.md",
@@ -1888,7 +1801,7 @@ def test_more_path_lists_from_files_are_unparseable(work_spaces, acme, command):
         "find ~/.claude/hooks -name '*.sh' -delete",
     ],
 )
-def test_moved_and_hard_linked_sources_are_writes(work_spaces, acme, command):
+def test_shell_write_commands_are_denied(work_spaces, acme, command):
     reason = wall_guard.check(call("Bash", work_spaces.acme / "repo", command=command), acme)
     assert reason and "outside company space" in reason, reason
 
@@ -1917,3 +1830,96 @@ def test_moving_files_out_of_another_place_is_checked_like_any_write(work_spaces
     assert "outside company space" in reason  # /usr is readable, not writable
     reason = wall_guard.check(call("Bash", repo, command="mv ../../Beta/repo/a.py ."), acme)
     assert "'beta'" in reason
+
+
+@pytest.fixture
+def spaced_company(work_spaces):
+    """A company whose folder name has a space, like 'Patriot Holdings'."""
+    folder = work_spaces.root / "Acme Corp"
+    (folder / "web-redesign/apps/pages").mkdir(parents=True)
+    (folder / space_layout.MARKER).write_text(space_layout.marker_text("acmecorp", "Acme Corp"))
+    return folder
+
+
+def test_quoted_paths_with_spaces_in_a_company_folder_are_one_path(work_spaces, spaced_company):
+    space = spaces.space_for_path(spaced_company)
+    repo = spaced_company / "web-redesign"
+    pages = shlex.quote(str(repo / "apps/pages"))
+    for command in (
+        "ls " + pages,
+        "ls " + pages + " " + shlex.quote(str(repo / "apps/missing")),
+        "cd " + shlex.quote(str(repo)) + ' && ls apps/pages 2>/dev/null | head -60; '
+        'grep -n -i -A3 "next\\|todo\\|pending" PROJECT_CONTEXT.md | head -40',
+    ):
+        assert wall_guard.check(call("Bash", repo, command=command), space) is None, command
+    # A spaced word that is code, or a path whose folder does not exist, is still split.
+    leak = 'python3 -c "print(1)" ' + shlex.quote("x " + str(work_spaces.beta / "repo/a.py"))
+    assert "'beta'" in wall_guard.check(call("Bash", repo, command=leak), space)
+
+
+@pytest.fixture
+def environment_repo(work_spaces):
+    """The shared environment repository as installed: a personal folder in the work root
+    that ~/.claude links into (skills, rules, CLAUDE.md), with private folders beside it."""
+    repo = work_spaces.root / "ClaudeCode"
+    for folder in (
+        "home/skills/ui",
+        "home/rules",
+        "scripts",
+        "packages/project_context",
+        ".project-memory",
+        "reports",
+    ):
+        (repo / folder).mkdir(parents=True)
+    (repo / "home/skills/ui/SKILL.md").write_text("skill")
+    (repo / "home/skills/ui/run.py").write_text("print(1)")
+    (repo / "home/rules/workflow.md").write_text("rule")
+    (repo / "home/CLAUDE.md").write_text("router")
+    (repo / "scripts/capabilities.py").write_text("print(1)")
+    (repo / ".project-memory/notes.md").write_text("private")
+    (repo / "reports/r.md").write_text("private")
+    claude = work_spaces.home / ".claude"
+    claude.mkdir()
+    for name in ("skills", "rules", "CLAUDE.md"):
+        (claude / name).symlink_to(repo / "home" / name)
+    return repo
+
+
+def test_company_sessions_read_and_run_the_shared_environment(work_spaces, acme, environment_repo):
+    repo = work_spaces.acme / "repo"
+    env = environment_repo
+    for path in (
+        env / "home/skills/ui/SKILL.md",
+        env / "home/rules/workflow.md",
+        env / "scripts/capabilities.py",
+        work_spaces.home / ".claude/skills/ui/SKILL.md",
+    ):
+        assert wall_guard.check(call("Read", repo, file_path=str(path)), acme) is None, path
+    for command in (
+        "python3 " + shlex.quote(str(env / "scripts/capabilities.py")) + ' ui "saas dashboard"',
+        "python3 " + shlex.quote(str(work_spaces.home / ".claude/skills/ui/run.py")) + " q",
+        "cat " + shlex.quote(str(env / "home/rules/workflow.md")),
+    ):
+        assert wall_guard.check(call("Bash", repo, command=command), acme) is None, command
+
+
+def test_shared_environment_stays_read_only_and_its_private_parts_walled(
+    work_spaces, acme, environment_repo
+):
+    repo = work_spaces.acme / "repo"
+    env = environment_repo
+    write = call("Write", repo, file_path=str(env / "home/rules/new.md"), content="x")
+    assert wall_guard.check(write, acme) is not None
+    copy = "cp a.md " + shlex.quote(str(env / "home/skills/ui/SKILL.md"))
+    assert wall_guard.check(call("Bash", repo, command=copy), acme) is not None
+    # Only the script an interpreter runs is a read; its other arguments may still be outputs.
+    script = shlex.quote(str(work_spaces.home / ".claude/skills/ui/run.py"))
+    target = shlex.quote(str(work_spaces.home / ".claude/CLAUDE.md"))
+    for command in ("python3 " + script + " " + target, "python3 -c x " + script):
+        assert wall_guard.check(call("Bash", repo, command=command), acme) is not None, command
+    for private in (env / ".project-memory/notes.md", env / "reports/r.md", env / "CHANGELOG.md"):
+        read = call("Read", repo, file_path=str(private))
+        assert wall_guard.check(read, acme) is not None, private
+    (work_spaces.root / "Portfolio").mkdir()
+    other = call("Read", repo, file_path=str(work_spaces.root / "Portfolio/README.md"))
+    assert wall_guard.check(other, acme) is not None

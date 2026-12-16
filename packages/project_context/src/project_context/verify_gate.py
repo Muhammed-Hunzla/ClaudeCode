@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from . import git_tools, storage
+from .fs_safety import file_sha256
 from .models import VERIFY_CONTINUATION
 from .secret_guard import redact
 
@@ -42,9 +43,9 @@ _git = git_tools.run
 
 
 def _key(client: str, session: str) -> str:
-    from .ingest import keyed  # a secret-bearing session id never reaches sync_state
+    from .ingest import session_key  # a secret-bearing session id never reaches sync_state
 
-    return f"verify-snapshot:{keyed(client)}:{keyed(session)}"
+    return session_key("verify-snapshot", client, session)
 
 
 def _load(engine: Any, project: str, client: str, session: str) -> Any:
@@ -70,7 +71,7 @@ def _nul_paths(result: Any) -> list[str]:
     return [path for path in result.stdout.split("\0") if path]
 
 
-def _timeout(timeout: float | None) -> dict[str, float]:
+def _timeout(timeout: float | None) -> dict[str, Any]:
     """Keyword arguments for git_tools.run: nothing (its default) unless a timeout is given."""
     return {} if timeout is None else {"timeout": timeout}
 
@@ -419,6 +420,7 @@ def _run(command: str, root: Path, timeout: int) -> tuple[int | None, str, float
             pass
         out, _ = proc.communicate()
         code = None
+    git_tools.forget()  # the check may have committed, switched branch or edited files
     output = (out or b"").decode(errors="replace")
     return code, redact(output), time.monotonic() - started
 
@@ -458,8 +460,7 @@ def _fingerprint(path: Path) -> str:
     if not stat.S_ISREG(info.st_mode):
         return "other"
     try:
-        with path.open("rb") as handle:
-            content = hashlib.file_digest(handle, "sha256").hexdigest()
+        content = file_sha256(path)
     except OSError:
         return "unreadable:" + _stat_mark(info)
     return ("x:" if info.st_mode & 0o111 else "-:") + content

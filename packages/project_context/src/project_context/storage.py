@@ -303,7 +303,7 @@ def _no_sidecar_uri(path: Path) -> str:
 
 
 def connect_read_only(
-    root: Path, current_only: bool = False, no_sidecars: bool = False
+    root: Path, current_only: bool = False, no_sidecars: bool = False, timeout: float = 1.0
 ) -> sqlite3.Connection:
     """A mode=ro connection to an existing store: never creates, migrates or writes it.
 
@@ -312,6 +312,7 @@ def connect_read_only(
     store whose version cannot be read raises sqlite3.DatabaseError. no_sidecars also creates no
     -wal/-shm file (see _stored_version), for readers that must leave the folder untouched.
     A missing store raises StoreMissingError (an sqlite3.OperationalError, as SQLite's own).
+    timeout is how long a query waits for a locked store (company sibling reads wait less).
     """
     path = _store_path(root)
     if path.parent.is_symlink() or path.is_symlink():
@@ -327,7 +328,7 @@ def connect_read_only(
                 "Project memory store is not at the current schema version", version
             )
     uri = _no_sidecar_uri(path.resolve()) if no_sidecars else path.resolve().as_uri() + "?mode=ro"
-    db = sqlite3.connect(uri, uri=True, timeout=1)
+    db = sqlite3.connect(uri, uri=True, timeout=timeout)
     db.row_factory = sqlite3.Row
     return db
 

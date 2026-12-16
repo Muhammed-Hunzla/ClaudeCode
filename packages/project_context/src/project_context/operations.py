@@ -1,6 +1,5 @@
 """Local consistent SQLite snapshots and explicit non-overwriting restoration."""
 
-import hashlib
 import json
 import shutil
 import sqlite3
@@ -9,6 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .fs_safety import file_sha256
 from .storage import MIGRATION_MARKER
 
 
@@ -65,7 +65,7 @@ def backup(engine: Any, project_id: str) -> dict[str, Any]:
             "project_id": project_id,
             "format_version": 1,
             "sha256": {
-                str(p.relative_to(staging)): hashlib.sha256(p.read_bytes()).hexdigest()
+                str(p.relative_to(staging)): file_sha256(p)
                 for p in staging.rglob("*")
                 if p.is_file()
             },
@@ -102,7 +102,7 @@ def restore(backup_path: Path, target_memory_dir: Path) -> dict[str, Any]:
         candidate = backup_path / relative
         if not candidate.resolve().is_relative_to(backup_path.resolve()) or not candidate.is_file():
             raise ValueError("Backup checksum path missing or invalid")
-        if hashlib.sha256(candidate.read_bytes()).hexdigest() != expected:
+        if file_sha256(candidate) != expected:
             raise ValueError("Backup checksum mismatch")
     database = backup_path / "memory.sqlite"
     if not database.is_file():

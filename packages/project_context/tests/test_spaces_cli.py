@@ -50,11 +50,13 @@ def test_space_new_is_idempotent_and_refuses_conflicts(home, tmp_path, capsys):
     assert _run(tmp_path, capsys, "new", "x", "--name", "../escape")[0] == 1
 
 
-def test_space_new_personal(home, tmp_path, capsys):
-    home_dir, _calls = home
+def test_space_new_personal_creates_no_folder(home, tmp_path, capsys):
+    # Task 9 (ADR 0015): the personal space has no folder; its notes live in each repo.
+    home_dir, calls = home
     code, out = _run(tmp_path, capsys, "new", "personal")
-    assert code == 0 and out["kind"] == "personal"
-    assert out["root"] == str(home_dir / "Work/Personal")
+    assert code == 0 and out["kind"] == "personal" and out["root"] is None
+    assert ".project-memory" in out["notes"][0]
+    assert not (home_dir / "Work/Personal").exists() and calls == []
     assert "direnv" not in out
 
 

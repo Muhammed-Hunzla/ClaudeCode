@@ -3,37 +3,27 @@ import threading
 import time
 
 import pytest
+from helpers import ask, make_engine, pointer_lines
 
-from project_context import hooks, retrieval
-from project_context.engine import Engine
+from project_context import continuity, hooks, prompts, retrieval, storage, wall_guard
 from project_context.hooks import handle_hook
+from project_context.models import (
+    INJECTED_CONTEXT_PREFIXES,
+    RECORD_CONTINUATION,
+    is_injected_context,
+)
 
 
 def setup(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("PROJECT_CONTEXT_OFF", raising=False)
-    root = tmp_path / "project"
-    root.mkdir()
-    engine = Engine(tmp_path / "registry")
-    return engine, engine.register(root)["project_id"], root
+    return make_engine(tmp_path)
 
 
-def ask(engine, root, prompt, session="s", turn="t", client="codex"):
-    payload = {
-        "hook_event_name": "UserPromptSubmit",
-        "session_id": session,
-        "turn_id": turn,
-        "cwd": str(root),
-        "prompt": prompt,
-    }
-    return handle_hook(engine, client, payload)["hookSpecificOutput"]["additionalContext"]
-
-
-def pointer_lines(text):
-    if "PROJECT CONTEXT LOOKUP" not in text:
-        return []
-    block = text.split("PROJECT CONTEXT LOOKUP", 1)[1]
-    return [line for line in block.splitlines() if line.startswith("- ")]
+def add_violet_event(engine, project):
+    return engine.record_event(
+        project, {"source": "test", "source_id": "e", "body": "Header colour is violet"}
+    )
 
 
 def boom(*_args, **_kwargs):
@@ -62,9 +52,7 @@ def test_trivial_prompt_injects_no_pointers_but_keeps_policy(tmp_path, monkeypat
 
 def test_post_compact_resets_the_shown_set(tmp_path, monkeypatch):
     engine, project, root = setup(tmp_path, monkeypatch)
-    engine.record_event(
-        project, {"source": "test", "source_id": "e", "body": "Header colour is violet"}
-    )
+    add_violet_event(engine, project)
     prompt = "What is the header colour right now?"
     assert pointer_lines(ask(engine, root, prompt, turn="1"))
     assert pointer_lines(ask(engine, root, prompt, turn="2")) == []
@@ -107,8 +95,6 @@ def test_read_only_fallback_renders_degraded_pointers(
 
 
 def test_store_failure_keeps_pointers_the_lookup_already_returned(tmp_path, monkeypatch):
-    from project_context import prompts
-
     engine, project, root = setup(tmp_path, monkeypatch)
     engine.record_event(project, {"source": "test", "source_id": "e", "body": "navigation violet"})
     real = prompts.prepare_pointers
@@ -127,8 +113,6 @@ def test_store_failure_keeps_pointers_the_lookup_already_returned(tmp_path, monk
 
 
 def test_prepare_pointers_flags_a_store_failure(tmp_path, monkeypatch):
-    from project_context import prompts, storage
-
     engine, project, _root = setup(tmp_path, monkeypatch)
     engine.record_event(project, {"source": "test", "source_id": "e", "body": "navigation violet"})
     ok = prompts.prepare_pointers(
@@ -182,9 +166,7 @@ def test_fallback_wall_refusal_says_why(tmp_path, monkeypatch, read_only_store_d
 
 def test_pointers_are_marked_shown_only_after_the_output_is_built(tmp_path, monkeypatch):
     engine, project, root = setup(tmp_path, monkeypatch)
-    engine.record_event(
-        project, {"source": "test", "source_id": "e", "body": "Header colour is violet"}
-    )
+    add_violet_event(engine, project)
     prompt = "What is the header colour right now?"
     real = getattr(hooks, "_render_context", None)
     monkeypatch.setattr(hooks, "_render_context", boom, raising=False)
@@ -224,9 +206,7 @@ def test_pointers_cut_by_the_budget_stay_eligible(tmp_path, monkeypatch):
 
 def test_a_failed_mark_is_a_visible_notice_and_pointers_are_still_delivered(tmp_path, monkeypatch):
     engine, project, root = setup(tmp_path, monkeypatch)
-    engine.record_event(
-        project, {"source": "test", "source_id": "e", "body": "Header colour is violet"}
-    )
+    add_violet_event(engine, project)
     monkeypatch.setattr(retrieval, "mark_shown", boom)
     text = ask(engine, root, "What is the header colour right now?")
     assert len(pointer_lines(text)) == 1
@@ -236,9 +216,7 @@ def test_a_failed_mark_is_a_visible_notice_and_pointers_are_still_delivered(tmp_
 
 def test_degraded_lookup_is_visible_with_its_warning(tmp_path, monkeypatch):
     engine, project, root = setup(tmp_path, monkeypatch)
-    engine.record_event(
-        project, {"source": "test", "source_id": "e", "body": "Header colour is violet"}
-    )
+    add_violet_event(engine, project)
     monkeypatch.setattr(retrieval, "pointers", boom)
     text = ask(engine, root, "What is the header colour right now?")
     assert "status=degraded" in text
@@ -248,8 +226,6 @@ def test_degraded_lookup_is_visible_with_its_warning(tmp_path, monkeypatch):
 
 
 def test_degraded_lookup_without_warnings_still_says_so(tmp_path, monkeypatch):
-    from project_context import prompts
-
     engine, _project, root = setup(tmp_path, monkeypatch)
     monkeypatch.setattr(
         prompts,
@@ -266,8 +242,6 @@ def test_degraded_lookup_without_warnings_still_says_so(tmp_path, monkeypatch):
 
 
 def test_degraded_notice_survives_a_full_warning_list(tmp_path, monkeypatch):
-    from project_context import prompts
-
     engine, _project, root = setup(tmp_path, monkeypatch)
     packet = {
         "status": "degraded",
@@ -287,9 +261,7 @@ def test_degraded_notice_survives_a_full_warning_list(tmp_path, monkeypatch):
 
 def test_paused_context_injects_no_pointers(tmp_path, monkeypatch):
     engine, project, root = setup(tmp_path, monkeypatch)
-    engine.record_event(
-        project, {"source": "test", "source_id": "e", "body": "Header colour is violet"}
-    )
+    add_violet_event(engine, project)
     monkeypatch.setenv("PROJECT_CONTEXT_OFF", "1")
     text = ask(engine, root, "What is the header colour right now?")
     assert pointer_lines(text) == [] and "fetch:" not in text
@@ -298,20 +270,14 @@ def test_paused_context_injects_no_pointers(tmp_path, monkeypatch):
 
 
 def test_a_continuation_prompt_injects_no_pointers(tmp_path, monkeypatch):
-    from project_context.models import RECORD_CONTINUATION
-
     engine, project, root = setup(tmp_path, monkeypatch)
-    engine.record_event(
-        project, {"source": "test", "source_id": "e", "body": "Header colour is violet"}
-    )
+    add_violet_event(engine, project)
     text = ask(engine, root, RECORD_CONTINUATION + "What is the header colour right now?")
     assert pointer_lines(text) == [] and "fetch:" not in text
     assert retrieval.shown_locators(engine, project, "codex", "s") == set()
 
 
 def test_the_lookup_runs_inside_the_session_space(tmp_path, monkeypatch):
-    from project_context import prompts, wall_guard
-
     engine, _project, root = setup(tmp_path, monkeypatch)
     seen, returned = [], []
     real = prompts.prepare_pointers
@@ -369,9 +335,6 @@ def test_injected_context_is_never_extracted_as_user_evidence(tmp_path, monkeypa
 
 
 def test_every_injected_start_is_recognised(tmp_path, monkeypatch):
-    from project_context import continuity
-    from project_context.models import INJECTED_CONTEXT_PREFIXES, is_injected_context
-
     engine, project, _root = setup(tmp_path, monkeypatch)
     emitted = [
         hooks.MODULAR_CHECKPOINT,
@@ -387,8 +350,6 @@ def test_every_injected_start_is_recognised(tmp_path, monkeypatch):
 
 
 def test_memory_pointers_never_list_injected_context(tmp_path, monkeypatch):
-    from project_context.models import INJECTED_CONTEXT_PREFIXES
-
     engine, project, _root = setup(tmp_path, monkeypatch)
     for index, prefix in enumerate(INJECTED_CONTEXT_PREFIXES):
         engine.record_event(
@@ -425,12 +386,8 @@ def test_post_compact_without_a_session_resets_nothing(tmp_path, monkeypatch):
 
 
 def test_audit_failure_keeps_lookup_and_capture_warnings_first(tmp_path, monkeypatch):
-    from project_context import prompts
-
     engine, project, root = setup(tmp_path, monkeypatch)
-    engine.record_event(
-        project, {"source": "test", "source_id": "e", "body": "Header colour is violet"}
-    )
+    add_violet_event(engine, project)
     real_prepare = prompts.prepare_pointers
     real_connect = engine.connect
 

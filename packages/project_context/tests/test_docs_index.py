@@ -1,9 +1,18 @@
 import os
 import sqlite3
+from pathlib import Path
 
 import pytest
 
-from project_context import docs_index, spaces, storage
+from project_context import (
+    code_graph,
+    docs_index,
+    prompts,
+    retrieval,
+    space_layout,
+    spaces,
+    storage,
+)
 from project_context.engine import Engine
 from project_context.retrieval import Pointer
 
@@ -73,9 +82,8 @@ def test_candidate_files_skip_files_both_clients_auto_load(tmp_path, monkeypatch
     assert "AGENTS.md" not in docs_index.candidate_files(root)
 
 
-def test_refresh_is_incremental_follows_mtime_and_drops_deleted_files(tmp_path):
+def test_refresh_is_incremental_follows_mtime_and_drops_deleted_files(tmp_path, engine):
     root = _repo(tmp_path)
-    engine = Engine(tmp_path / "registry")
     project = engine.register(root)["project_id"]
     assert docs_index.refresh(engine, project) == REPO_DOCS
     assert docs_index.refresh(engine, project) == 0
@@ -410,8 +418,6 @@ def _person_rows(engine, project):
 
 
 def test_people_files_with_a_scope_line_are_person_pointers_in_their_space(work_spaces, tmp_path):
-    from project_context import retrieval
-
     people = work_spaces.acme / "people"
     _person(people, scope="Scope: Acme billing")
     (people / "draft.md").write_text("# Draft\n\n## Notes\n\ninvoice export pipeline ideas\n")
@@ -421,7 +427,7 @@ def test_people_files_with_a_scope_line_are_person_pointers_in_their_space(work_
     # Both files are synced (draft.md yields no chunk: it has no Scope: line).
     assert docs_index.refresh_people(engine, acme) == 2
     assert docs_index.refresh_people(engine, acme) == 0  # unchanged files are skipped
-    hits = docs_index.search_people(engine, acme, "invoice export pipeline", 5)
+    hits = docs_index.search(engine, acme, "invoice export pipeline", 5, docs_index.PEOPLE_SOURCE)
     assert [(hit.kind, hit.level) for hit in hits] == [("person", "people")]
     assert hits[0].locator.startswith("~/Work/Acme/people/jane.md#Role L")
     assert docs_index.refresh_people(engine, beta) == 0
@@ -548,16 +554,24 @@ def test_people_previews_are_redacted(work_spaces, tmp_path):
     assert bodies and all(FAKE_SECRET[:10] not in body for body in bodies)
 
 
+def _people_folder(folders, name):
+    """A company's shared people folder, or the personal repo's own (spaces.notes_space)."""
+    if name == "mine":
+        return folders[name] / "repo" / ".project-memory" / "people"
+    return folders[name] / "people"
+
+
 @pytest.fixture
 def three_spaces(work_spaces, tmp_path):
-    """Acme, Beta and Personal each hold a `jane.md` person file and one project."""
-    from project_context import retrieval
-
+    """Acme and Beta (in their company folders) and a personal repo (in its own
+    .project-memory, ADR 0015) each hold a `jane.md` person file; one project each."""
     engine = Engine(tmp_path / "registry")
     folders = {"acme": work_spaces.acme, "beta": work_spaces.beta, "mine": work_spaces.personal}
     ids = {}
     for name, folder in folders.items():
-        _person(folder / "people", scope=f"Scope: {name}", extra=f"marker{name}")
+        people = _people_folder(folders, name)
+        people.parent.mkdir(parents=True, exist_ok=True)
+        _person(people, scope=f"Scope: {name}", extra=f"marker{name}")
         ids[name] = engine.register(folder / "repo")["project_id"]
         assert retrieval.refresh_indexes(engine, ids[name]) == []
         spaces.pin_space(None, None, "codex", name, str(folder / "repo"))
@@ -573,10 +587,8 @@ def test_each_project_index_holds_only_its_own_spaces_people(three_spaces):
 
 @pytest.mark.parametrize("session", ["acme", "beta", "mine"])
 def test_a_session_sees_only_its_own_spaces_person(three_spaces, session):
-    from project_context import prompts, retrieval
-
     engine, ids, folders = three_spaces
-    own = f"~/Work/{folders[session].name}/people/jane.md"
+    own = f"~/{_people_folder(folders, session).relative_to(Path.home())}/jane.md"
     for name, project in ids.items():
         ranked = retrieval.rank(engine, project, PEOPLE_QUESTION, "codex", session)
         packet = prompts.prepare_pointers(
@@ -592,8 +604,6 @@ def test_a_session_sees_only_its_own_spaces_person(three_spaces, session):
 
 
 def test_an_unpinned_session_sees_no_people_while_walls_exist(three_spaces):
-    from project_context import prompts, retrieval
-
     engine, ids, _ = three_spaces
     for project in ids.values():
         assert retrieval.rank(engine, project, PEOPLE_QUESTION, "codex", "fresh") == []
@@ -634,11 +644,11 @@ def test_the_read_only_fallback_never_surfaces_another_spaces_people(
 @pytest.fixture
 def moving_project(work_spaces, tmp_path):
     """A project indexed while personal, whose folder then becomes the Newco company space."""
-    from project_context import retrieval, space_layout
-
     newco = work_spaces.root / "Newco"
     (newco / "repo").mkdir(parents=True)
-    _person(work_spaces.personal / "people", extra="markerpersonal")
+    personal_people = newco / "repo" / ".project-memory" / "people"  # its own, while personal
+    personal_people.parent.mkdir()
+    _person(personal_people, extra="markerpersonal")
     engine = Engine(tmp_path / "registry")
     project = engine.register(newco / "repo")["project_id"]
     assert retrieval.refresh_indexes(engine, project) == []
@@ -653,8 +663,6 @@ def moving_project(work_spaces, tmp_path):
 
 
 def _person_kinds(engine, project, session):
-    from project_context import retrieval
-
     return [
         item.pointer.locator
         for item in retrieval.rank(engine, project, PEOPLE_QUESTION, "codex", session)
@@ -674,8 +682,6 @@ def test_people_rows_of_an_earlier_space_are_never_ranked_without_a_resync(
 def test_a_failed_people_sync_after_a_space_change_serves_no_old_people(
     moving_project, monkeypatch
 ):
-    from project_context import retrieval
-
     engine, project, newco = moving_project
 
     def broken(*_args, **_kwargs):
@@ -710,12 +716,10 @@ def test_a_people_folder_swapped_after_listing_is_never_read(work_spaces, tmp_pa
     with engine.connect(acme) as db:
         bodies = " ".join(row[0] for row in db.execute("SELECT body FROM pointer_fts"))
     assert "markerbeta" not in bodies
-    assert docs_index.search_people(engine, acme, "markerbeta", 5) == []
+    assert docs_index.search(engine, acme, "markerbeta", 5, docs_index.PEOPLE_SOURCE) == []
 
 
 def test_docs_and_people_share_one_refresh_deadline(tmp_path, monkeypatch):
-    from project_context import code_graph, retrieval
-
     engine, project = _engine(tmp_path, _repo(tmp_path))
     seen = {}
     monkeypatch.setattr(

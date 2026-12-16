@@ -1,11 +1,21 @@
 import io
 import json
 import os
+import sqlite3
 from pathlib import Path
 
 import pytest
 
-from project_context import cli, space_layout, spaces, tool_guard, wall_guard
+from project_context import (
+    cli,
+    health,
+    mcp_server,
+    retrieval,
+    space_layout,
+    spaces,
+    tool_guard,
+    wall_guard,
+)
 from project_context.engine import Engine
 from project_context.hooks import handle_hook
 
@@ -431,7 +441,10 @@ def test_no_company_means_no_walls_and_no_pins(tmp_path):
     for payload in (
         _payload("Read", cwd, None, file_path="/etc/hosts"),
         _payload("Write", cwd, None, file_path=str(state / "spaces.sqlite"), content="x"),
-        _payload("Bash", cwd, "s", command="sqlite3 ~/.project-context/spaces.sqlite 'x'"),
+        # A read: a shell write to a project-context database is denied everywhere (M5).
+        _payload(
+            "Bash", cwd, "s", command="sqlite3 -readonly ~/.project-context/spaces.sqlite .tables"
+        ),
     ):
         assert tool_guard.check(payload, None, "codex") is None
     assert not (spaces.Path.home() / space_layout.STATE_DIR / "spaces.sqlite").exists()
@@ -706,8 +719,6 @@ def test_cli_refuses_a_folder_reached_through_a_shared_config_link(
     ],
 )
 def test_store_opening_commands_are_base_checked(work_spaces, tmp_path, monkeypatch, capsys, argv):
-    from project_context import mcp_server
-
     started = []
     monkeypatch.setattr(mcp_server, "serve", lambda engine: started.append(engine))
     monkeypatch.chdir(work_spaces.scratch)
@@ -718,8 +729,6 @@ def test_store_opening_commands_are_base_checked(work_spaces, tmp_path, monkeypa
 
 
 def test_mcp_starts_from_a_space_folder(work_spaces, tmp_path, monkeypatch):
-    from project_context import mcp_server
-
     started = []
     monkeypatch.setattr(mcp_server, "serve", lambda engine: started.append(engine))
     monkeypatch.chdir(work_spaces.acme / "repo")
@@ -779,7 +788,6 @@ def test_plain_doctor_from_root_is_refused_while_walls_exist(work_spaces, monkey
 def test_launch_agent_doctor_any_space_runs_from_root(work_spaces, tmp_path, monkeypatch, capsys):
     """The LaunchAgent's `doctor --any-space` (launchd starts it in /) refreshes every
     space's indexes; health.json stays counts only (no project ids, names or paths)."""
-    from project_context import health, retrieval
 
     engine = Engine()
     ids = [
@@ -906,8 +914,6 @@ def test_corrupt_pin_is_visible_on_context_events(work_spaces, tmp_path, client,
 def test_busy_pin_store_is_visible_on_context_events(
     work_spaces, tmp_path, monkeypatch, client, event
 ):
-    import sqlite3
-
     repo = work_spaces.acme / "repo"
     engine = _session(work_spaces, tmp_path, client, repo)
     monkeypatch.setattr(spaces, "PIN_READ_TIMEOUT", 0.05)

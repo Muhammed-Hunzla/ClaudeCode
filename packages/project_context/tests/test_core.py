@@ -1,13 +1,16 @@
+import json
+import sqlite3
 import subprocess
 
 import pytest
 
+from project_context import routing
 from project_context.engine import Engine
+from project_context.retrieval import read_only_search
 
 
 @pytest.fixture
-def setup(tmp_path):
-    engine = Engine(tmp_path / "registry")
+def setup(tmp_path, engine):
     a = tmp_path / "a"
     a.mkdir()
     b = tmp_path / "b"
@@ -192,7 +195,6 @@ def test_prompt_retry_does_not_use_earlier_current_prompt_revision(setup):
 
 def test_prompt_records_audit_for_router_failure(setup, monkeypatch):
     e, a, _ = setup
-    from project_context import routing
 
     def fail(*args):
         raise OSError("router unavailable")
@@ -286,8 +288,6 @@ def test_structured_record_title_is_retrievable_with_source(setup):
 
 
 def test_complete_prompt_packet_uses_conservative_byte_budget(setup):
-    import json
-
     e, a, _ = setup
     e.record_event(a, event("Header requirement " + ("details " * 1000)))
     packet = e.prepare_prompt(a, "codex", "s", "turn", "1", "header", 2000)
@@ -412,17 +412,10 @@ def test_repeated_cross_client_questions_do_not_displace_actual_fact(setup):
     assert all(r["body"] != "What color is the header?" for r in packet["evidence"])
 
 
-def test_status_reports_processing_policy_reservations_and_source_health(setup):
-    from project_context.processing import configure_processing
-
+def test_status_reports_graph_staleness(setup):
     e, a, _ = setup
-    configure_processing(
-        e, a, enabled=True, provider="fake", budget_microunits=100, max_batch_cost_microunits=5
-    )
     status = e.get_project_status(a)
-    assert status["cloud_enabled"] is True
-    assert status["processing_policy"]["provider"] == "fake"
-    assert status["source_sync"] == []
+    assert status["cloud_enabled"] is False
     assert status["graph_stale"] is True
 
 
@@ -544,8 +537,6 @@ def test_bound_branch_filters_sibling_work_but_labels_unknown_scope(setup):
 
 
 def test_read_only_fallback_uses_existing_evidence_without_schema_writes(setup, monkeypatch):
-    from project_context.retrieval import read_only_search
-
     e, a, _ = setup
     receipt = e.record_event(a, event("Header fallback code COBALT"))
 
@@ -560,10 +551,6 @@ def test_read_only_fallback_uses_existing_evidence_without_schema_writes(setup, 
 
 
 def test_read_only_fallback_missing_database_is_unavailable(setup):
-    import sqlite3
-
-    from project_context.retrieval import read_only_search
-
     e, a, _ = setup
     (e.project_root(a) / ".project-memory/memory.sqlite").unlink()
     with pytest.raises(sqlite3.OperationalError):
@@ -572,8 +559,6 @@ def test_read_only_fallback_missing_database_is_unavailable(setup):
 
 
 def test_large_source_record_fanout_returns_relevant_excerpt_within_default_budget(setup):
-    import json
-
     e, a, _ = setup
     large = e.record_event(
         a,

@@ -37,6 +37,23 @@ def isolated_spaces(monkeypatch, tmp_path_factory):
     monkeypatch.setenv(space_layout.WORK_ROOT_ENV, str(empty))
     for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "CLAUDE_PROJECT_DIR"):
         monkeypatch.delenv(name, raising=False)
+    # register and retire regenerate company walls (review 9, I1): a test never starts the
+    # real installer unless it points PROJECT_CONTEXT_INSTALLER at one itself.
+    monkeypatch.setenv("PROJECT_CONTEXT_INSTALLER", str(fake_home / "no-installer.py"))
+
+
+@pytest.fixture
+def engine(tmp_path):
+    """An engine over a fresh registry under the test's tmp_path."""
+    return Engine(tmp_path / "registry")
+
+
+@pytest.fixture
+def store(tmp_path, engine):
+    """The engine with one registered project: (engine, project_id)."""
+    root = tmp_path / "project"
+    root.mkdir()
+    return engine, engine.register(root)["project_id"]
 
 
 @pytest.fixture
@@ -230,3 +247,46 @@ def health_home(tmp_path, monkeypatch):
     # Undo the autouse isolated_spaces work root (Task 10): spaces live under this HOME's ~/Work.
     monkeypatch.setenv(space_layout.WORK_ROOT_ENV, str(home / "Work"))
     return home
+
+
+@pytest.fixture
+def repos(tmp_path, monkeypatch):
+    """Task 9 (ADR 0015): ~/Documents/GitHub as the work root, holding company folders Acme
+    (web, api, docs) and Beta (app) beside personal repos mine and mine2; no Personal folder."""
+    from helpers import git_init
+
+    from project_context import shell_words, space_layout
+
+    home = tmp_path / "home"
+    root = home / "Documents" / "GitHub"
+    for folder, space_id in (("Acme", "acme"), ("Beta", "beta")):
+        (root / folder).mkdir(parents=True)
+        (root / folder / space_layout.MARKER).write_text(space_layout.marker_text(space_id, folder))
+    folders = {
+        "web": root / "Acme" / "web",
+        "api": root / "Acme" / "api",
+        "docs": root / "Acme" / "docs",
+        "beta": root / "Beta" / "app",
+        "mine": root / "mine",
+        "mine2": root / "mine2",
+    }
+    for folder in folders.values():
+        git_init(folder)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv(space_layout.WORK_ROOT_ENV, str(root))
+    monkeypatch.setattr(shell_words, "SCRATCH_ROOTS", (os.path.realpath(scratch),))
+    engine = Engine(tmp_path / "registry")
+    ids = {
+        name: engine.register(folder, f"{name}-app")["project_id"]
+        for name, folder in folders.items()
+    }
+    return SimpleNamespace(
+        home=home,
+        root=root,
+        folders=folders,
+        ids=ids,
+        engine=engine,
+        registry=tmp_path / "registry",
+    )

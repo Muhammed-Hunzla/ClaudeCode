@@ -1,6 +1,5 @@
 """Repository rule and skill files: budget, frontmatter and cross-references."""
 
-import json
 import re
 from pathlib import Path
 
@@ -10,14 +9,6 @@ from project_context import changelog_format, rules_budget
 
 ROOT = Path(__file__).resolve().parents[3]
 SKILLS = ROOT / "home/skills"
-NEW_SKILLS = [
-    "reuse-review",
-    "verify-loop",
-    "secrets-handling",
-    "spec-first",
-    "claude-mem-coexistence",
-    "message-writing",
-]
 
 
 def _frontmatter(path: Path) -> dict[str, str]:
@@ -32,13 +23,6 @@ def test_every_skill_has_matching_frontmatter(skill):
     meta = _frontmatter(SKILLS / skill / "SKILL.md")
     assert meta["name"] == skill
     assert len(meta["description"]) >= 40
-
-
-@pytest.mark.parametrize("skill", NEW_SKILLS)
-def test_new_skills_are_in_the_capability_manifest(skill):
-    manifest = json.loads((ROOT / "config/environment-capabilities.json").read_text())
-    sources = {item["id"]: item["source"] for item in manifest["capabilities"]}
-    assert sources["skill." + skill] == "home/skills/" + skill + "/SKILL.md"
 
 
 def test_project_context_skill_holds_the_extraction_procedure():
@@ -75,12 +59,11 @@ def test_message_writing_skill_contains_no_dashes_it_forbids():
     assert "—" not in body and "–" not in body
 
 
-@pytest.mark.parametrize(
-    "name", ["communication-playbook-full-text.md", "Communication_Playbook.pdf"]
-)
-def test_playbook_ships_with_the_skill(name):
+def test_playbook_ships_with_the_skill():
+    name = "communication-playbook-full-text.md"
     path = SKILLS / "message-writing/references" / name
     assert path.is_file() and path.stat().st_size > 10_000, name
+    assert ".pdf" not in (SKILLS / "message-writing/SKILL.md").read_text()
     assert "message-writing" not in (ROOT / ".gitignore").read_text()
 
 
@@ -106,13 +89,16 @@ def test_principles_cover_every_spec_item():
         "code graph",
         "two failed attempts",
         "the `message-writing` skill",
-        "**Done**",
-        "**Proof**",
-        "**Not verified**",
-        "**Needs you**",
-        "**Next**",
+        "auto mode",
     ):
         assert phrase in text, phrase
+
+
+def test_report_format_lives_once_in_verification():
+    text = (RULES / "verification.md").read_text()
+    for phrase in ("**Done**", "**Proof**", "**Not verified**", "**Needs you**", "**Next**"):
+        assert phrase in text, phrase
+    assert "**Needs you**" not in (RULES / "principles.md").read_text()
 
 
 def test_conflict_procedure_lives_in_the_single_source_section():
@@ -126,10 +112,7 @@ def test_router_lists_every_rule_file():
     router = (ROOT / "home/CLAUDE.md").read_text()
     for rule in RULES.glob("*.md"):
         assert "`" + rule.name + "`" in router, rule.name
-    manifest = json.loads((ROOT / "config/environment-capabilities.json").read_text())
-    sources = {item["source"] for item in manifest["capabilities"]}
-    for rule in RULES.glob("*.md"):
-        assert "home/rules/" + rule.name in sources, rule.name
+    # Manifest coverage of rules and skills: tests/test_install_environment.py (derived).
 
 
 def test_repository_rules_fit_the_budget():
@@ -152,26 +135,71 @@ def test_skills_named_by_rules_exist():
 
 
 @pytest.mark.parametrize(
-    "rule, phrases",
+    "path, phrases",
     [
-        ("reusability.md", ["reuse-preflight", "second matching use", "Reuse review", "agent_id"]),
         (
-            "verification.md",
+            "home/rules/reusability.md",
+            ["reuse-preflight", "second matching use", "Reuse review", "agent_id"],
+        ),
+        (
+            "home/rules/verification.md",
             ["TEST-CHANGE:", "BLOCKED:", "Playwright", "verify-command", "phone width (375 px)"],
         ),
-        ("premium-design.md", ["browser step in `verification.md`"]),
-        ("secrets.md", ["rotate", ".env.example", "printenv", "ask the user to run"]),
-        ("spec-first.md", ["80%", "AskUserQuestion", "acceptance criteria"]),
-        ("project-context.md", ["index.md", "claim_extraction", "complete_extraction"]),
-        ("git-workflow.md", ["only when the user asks", "type(scope): summary"]),
-        ("documentation.md", ["- [Area]", "verify gate", "ROADMAP"]),
-        ("repo-hygiene.md", [".project-memory/", ".env.example"]),
+        # premium-design.md is always loaded again (design gate); craft detail stays in the skill.
+        (
+            "home/rules/premium-design.md",
+            ["consult UI/UX Pro Max", "design-preflight", "visual-proof", "NOT CHECKED VISUALLY:"],
+        ),
+        ("home/rules/premium-design.md", ["375 px", "`ui-ux-pro-max` skill"]),
+        ("home/rules/verification.md", ['UI changes are never "small edits"']),
+        ("home/rules/spec-first.md", ['UI changes are never "small edits"']),
+        ("home/rules/secrets.md", ["rotate", ".env.example", "printenv", "ask the user to run"]),
+        ("home/rules/spec-first.md", ["80%", "AskUserQuestion", "acceptance criteria"]),
+        ("home/rules/project-context.md", ["index.md", "claim_extraction", "complete_extraction"]),
+        ("home/rules/git-workflow.md", ["only when the user asks", "type(scope): summary"]),
+        # documentation.md became the Docs line of workflow.md plus the project-docs skill.
+        ("home/rules/workflow.md", ["- [Area]", "verify gate", "ROADMAP"]),
+        ("home/skills/project-docs/SKILL.md", ["- [Area]", "verify gate", "ROADMAP"]),
+        # repo-hygiene.md became the Hygiene line of git-workflow.md plus the project-docs skill.
+        ("home/rules/git-workflow.md", [".project-memory/", ".env.example"]),
+        ("home/skills/project-docs/SKILL.md", [".project-memory/", ".env.example"]),
     ],
 )
-def test_core_must_lines_survive_the_trim(rule, phrases):
-    text = (RULES / rule).read_text()
+def test_core_must_lines_survive_the_trim(path, phrases):
+    text = (ROOT / path).read_text()
     for phrase in phrases:
-        assert phrase in text, (rule, phrase)
+        assert phrase in text, (path, phrase)
+
+
+@pytest.mark.parametrize(
+    "path, phrases",
+    [
+        (
+            "home/skills/ui-ux-pro-max/SKILL.md",
+            ["Match the project", "every state designed", "design tokens", "premium-design.md"],
+        ),
+        ("home/skills/browser-tools/SKILL.md", ["Playwright", "Chrome DevTools", "Browser MCP"]),
+        ("home/skills/browser-tools/SKILL.md", ["Firecrawl", "FIRECRAWL_API_KEY", "3–5 MCP"]),
+        ("home/skills/project-docs/SKILL.md", ["KNOWN_ISSUES", "thin pointer", "SessionStart"]),
+        ("home/commands/bootstrap.md", ["NEW", "EXISTING", "ADR-001", "inferred", "doc-keeper"]),
+        ("home/skills/bootstrap/SKILL.md", ["doc-keeper", "project-docs", "never overwrite"]),
+        ("home/rules/workflow.md", ["Superpowers", "Never run two processes", "worktrees"]),
+        ("home/rules/principles.md", ["/understand --auto-update", "git init"]),
+        ("home/rules/tooling.md", ["skill → agent → MCP server → plugin command"]),
+    ],
+)
+def test_folded_rules_live_in_their_new_homes(path, phrases):
+    text = (ROOT / path).read_text()
+    for phrase in phrases:
+        assert phrase in text, (path, phrase)
+
+
+def test_spec_phase_ownership_is_stated_once():
+    owner = "Never run two processes for one task"
+    assert [p.name for p in RULES.glob("*.md") if owner in p.read_text()] == ["workflow.md"]
+    for path in (RULES / "spec-first.md", SKILLS / "spec-first/SKILL.md"):
+        intro = path.read_text().split("\n## ", 1)[0].split("\n- ", 1)[0]
+        assert "brainstorm" not in intro.lower(), path
 
 
 @pytest.mark.parametrize("path", ["CHANGELOG.md", "templates/claude/CHANGELOG.md"])
@@ -179,3 +207,11 @@ def test_changelogs_follow_the_entry_format(path):
     text = (ROOT / path).read_text()
     assert "one `- [Area] summary` line per change" in text
     assert changelog_format.problems(text) == []
+
+
+def test_design_gate_steps_are_stated_once():
+    rule = (RULES / "premium-design.md").read_text()
+    assert len(rule.encode()) <= 900
+    skill = (SKILLS / "ui-ux-pro-max/SKILL.md").read_text()
+    for phrase in ("onsult UI/UX Pro Max", "design-preflight", "visual-proof", "browser step"):
+        assert phrase not in skill, phrase

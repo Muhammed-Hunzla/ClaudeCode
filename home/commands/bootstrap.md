@@ -5,7 +5,8 @@ description: Bring the current project to the six-doc standard (README, AGENTS.m
 # /bootstrap
 
 Scaffold and populate the standard project docs in the current working directory.
-Follows the `project-onboarding.md` rule.
+The doc standard itself is the `project-docs` skill. Never overwrite existing docs; keep an
+existing project's authoritative layout and never create a second copy in the default location.
 
 ## Step 1 — Classify
 Look at the directory. Decide:
@@ -34,7 +35,7 @@ tracked/team documents and never blanket-ignore `docs/` or client directories.
 
 ## Step 3a — If NEW  (decide → document → build)
 1. Ask 2–3 questions: purpose, stack, audience, near-term goals.
-2. Write **ADR-001** = the initial stack/architecture choice (`docs/DECISIONS.md`).
+2. Write **ADR-001** first = the initial stack/architecture choice (`docs/DECISIONS.md`).
 3. Fill README (root) + `AGENTS.md` with the intended run/build/test commands.
 4. `docs/ROADMAP.md` = the plan; leave CHANGELOG + KNOWN_ISSUES minimal.
 
@@ -47,7 +48,8 @@ Recover from the code; ask the user only for what code can't reveal.
    marked *(inferred — confirm)*.
 5. **`CHANGELOG.md`** ← seed from `git log` / tags.
 6. Ask 2–3 questions for intent/priorities/the *why* only.
-7. Run the `doc-keeper` agent to audit the reconstruction.
+7. Run the `doc-keeper` agent to audit the reconstruction (Codex, which has no agents: read
+   `home/agents/doc-keeper.md` and perform its read-only audit yourself).
 
 ## Step 4 — Report
 List which files were **created** vs **already existed**, and which still need the

@@ -5,6 +5,7 @@ import pytest
 from project_context.engine import Engine
 from project_context.hooks import handle_hook
 from project_context.models import STOP_CONTINUATIONS
+from project_context.routing import publish_context
 
 
 @pytest.fixture
@@ -127,8 +128,6 @@ def test_extraction_tool_output_not_captured(project):
 
 
 def test_extracted_relationship_is_projected(project):
-    from project_context.routing import publish_context
-
     e, p = project
     e.record_event(
         p,

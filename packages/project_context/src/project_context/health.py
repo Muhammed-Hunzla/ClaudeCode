@@ -33,6 +33,7 @@ from types import ModuleType
 from typing import Any, TypeVar
 
 from .ingest import redact_secrets
+from .models import read_json, read_json_object
 from .space_layout import CLIENT_HOMES
 
 JOURNAL_NAME = ".project-context-install.json"
@@ -121,11 +122,7 @@ def _parse_time(value: Any) -> datetime | None:
 
 
 def _journal() -> dict[str, Any]:
-    try:
-        data = json.loads((Path.home() / JOURNAL_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    return read_json_object(Path.home() / JOURNAL_NAME, "utf-8")
 
 
 def _owner(journal: dict[str, Any]) -> str:
@@ -166,11 +163,7 @@ def _owned_handlers(config: Path, owner: str) -> Iterator[tuple[str, int, int, d
     """(event, group index, handler index, handler) for every handler the installer owns."""
     if not owner:
         return
-    try:
-        data = json.loads(config.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return
-    hooks = data.get("hooks") if isinstance(data, dict) else None
+    hooks = read_json_object(config, "utf-8").get("hooks")
     if not isinstance(hooks, dict):
         return
     for event, groups in hooks.items():
@@ -552,7 +545,7 @@ def check_memory_map_freshness() -> CheckResult:
 
 def _code_graph_commit(root: Path) -> tuple[Path, str | None] | None:
     """The code graph file and its recorded commit, or None when the project has no graph."""
-    from .code_graph import graph_file  # P5 Task 44: the one code-graph location
+    from .code_graph import graph_file
 
     graph = graph_file(root)
     if graph is None:
@@ -672,14 +665,6 @@ def _nested_markers(root: Path) -> int:
     return found
 
 
-def _json_object(path: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError, RecursionError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
 def check_wall_settings() -> CheckResult:
     from .spaces import work_root
 
@@ -692,7 +677,7 @@ def check_wall_settings() -> CheckResult:
     claude = codex = nested = 0
     missing: set[int] = set()
     for index, space in enumerate(spaces):
-        permissions = _json_object(space.root / ".claude/settings.json").get("permissions")
+        permissions = read_json_object(space.root / ".claude/settings.json").get("permissions")
         blocked = isinstance(permissions, dict) and all(
             permissions.get(key) is True
             for key in (
@@ -715,14 +700,76 @@ def check_wall_settings() -> CheckResult:
             f"(Claude settings: {claude}, Codex config: {codex})",
             "./setup.sh (regenerates installer-owned space settings)",
         )
+    stale, uncovered, fallback = _stale_walls()
+    if stale:
+        return CheckResult(
+            name,
+            False,
+            f"walls stale: {stale} company space(s) leave {uncovered} personal location(s) or "
+            "other space(s) out of their deny rules (a repo or folder appeared after the walls "
+            "were written)",
+            "project-context space refresh (or ./setup.sh) regenerates every company's walls",
+        )
     detail = "company spaces walled" if spaces else "no company spaces"
     if nested:
         detail += "; nested .company markers found (nearest wins)"
+    if fallback:
+        detail += (
+            f"; {fallback} company space(s) use Codex's workspace-write fallback, which cannot "
+            "deny reads of personal repos (only the hook wall guard stops them there)"
+        )
     return CheckResult(name, True, detail)
 
 
+def _stale_walls() -> tuple[int, int, int]:
+    """(company spaces with stale walls, distinct paths they leave out, spaces on the Codex
+    fallback).
+
+    The expected walls come from space_layout.wall_inputs, the installer's own source: each
+    company's Claude deny list must hold the Read rule of every other space, walled folder
+    and personal location, and a Codex cabinet with a permission profile its deny line. A
+    Codex cabinet without a profile is on the workspace-write fallback (counted, never stale).
+    Counts only: no path is named.
+    """
+    from . import space_layout
+    from .identity import default_registry_dir
+    from .spaces import work_root
+
+    registry = default_registry_dir() / space_layout.REGISTRY_NAME
+    found = space_layout.wall_inputs(work_root(), registry, Path.home())
+    stale = fallback = 0
+    uncovered: set[str] = set()
+    home = Path.home()
+    for space in found.spaces:
+        if space["kind"] != "company":
+            continue
+        root = Path(space["root"])
+        permissions = read_json_object(root / ".claude/settings.json").get("permissions")
+        deny = permissions.get("deny") if isinstance(permissions, dict) else None
+        have = set(deny) if isinstance(deny, list) else set()
+        cabinet = space_layout.cabinet("codex", home, space["id"]) / "config.toml"
+        try:
+            text = cabinet.read_text() if cabinet.is_file() else ""
+        except (OSError, ValueError):
+            text = ""
+        header = "[permissions." + space_layout.codex_profile_name(space["id"]) + ".filesystem]"
+        profile = header in text
+        fallback += bool(text and not profile and found.personal)
+        roots = space_layout.other_roots(space, found.spaces, found.walled, found.personal)
+        missing = [
+            root
+            for root in roots
+            if space_layout.claude_read_rule(root) not in have
+            or (profile and space_layout.codex_deny_line(root) not in text)
+        ]
+        if missing:
+            stale += 1
+            uncovered.update(missing)
+    return stale, len(uncovered), fallback
+
+
 def check_cabinets() -> CheckResult:
-    from .spaces import cabinet_dirs  # P2 Task 10: the one owner of cabinet paths
+    from .spaces import cabinet_dirs
 
     name = "cabinets"
     spaces = _company_spaces()
@@ -752,6 +799,94 @@ def check_cabinets() -> CheckResult:
             "./setup.sh seeds missing cabinets",
         )
     return CheckResult(name, True, "cabinets ready")
+
+
+# The legacy-folder check stops counting after this many entries (it runs at SessionStart).
+LEGACY_SCAN_LIMIT = 1000
+
+
+def _legacy_file_count(folder: Path) -> int:
+    """Files in the old layout's people/ and notes/ folders, at most LEGACY_SCAN_LIMIT seen."""
+    from .space_layout import SUBDIRS
+
+    found = seen = 0
+    for sub in dict.fromkeys(part.split("/")[0] for part in SUBDIRS):
+        for _base, dirs, files in os.walk(folder / sub):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+            found += len(files)
+            seen += len(dirs) + len(files)
+            if seen >= LEGACY_SCAN_LIMIT:
+                return found
+    return found
+
+
+def check_legacy_personal() -> CheckResult:
+    """Advice, never a failure: an old `Personal` folder (of the work root or ~/Work) whose
+    people/ or notes/ still hold files. Personal notes and people now live in each repo
+    (ADR 0015); nothing is moved. One result, however many folders or files."""
+    from .space_layout import PERSONAL_FOLDER
+    from .spaces import work_root
+
+    name = "legacy_personal"
+    candidates = dict.fromkeys(
+        (work_root() / PERSONAL_FOLDER, Path.home() / "Work" / PERSONAL_FOLDER)
+    )
+    found = [(folder, _legacy_file_count(folder)) for folder in candidates if folder.is_dir()]
+    found = [(folder, count) for folder, count in found if count]
+    if not found:
+        return CheckResult(name, True, "no old personal notes folder with files")
+    listed = "; ".join(
+        f"{_display_path(str(folder))} holds {count} file(s)" for folder, count in found
+    )
+    return CheckResult(
+        name,
+        True,
+        "old personal folder: " + listed + ". Personal people files and notes now live in "
+        "each personal repo's .project-memory/ (people/, notes/, notes/daily/)",
+        "Move what you still need into the matching repo's .project-memory/ yourself; "
+        "nothing is moved for you, and the old folder stays walled from company sessions",
+    )
+
+
+def check_company_personal_notes() -> CheckResult:
+    """Personal people files or notes inside a company folder (review 9, I2; ADR 0015).
+
+    Looks at each company's direct child folders and its registered repos: a repo whose
+    `.project-memory/people` or `notes` hold files carries personal notes every session of
+    that company can read. Counts only, never a path; the fix names the move command.
+    """
+    from . import space_layout
+    from .identity import default_registry_dir
+    from .spaces import NOTES_MOVED_FOLDER, personal_note_files
+
+    name = "company_personal_notes"
+    companies = _company_spaces()
+    if not companies:
+        return CheckResult(name, True, "no company spaces")
+    registered = space_layout.registered_roots(default_registry_dir() / space_layout.REGISTRY_NAME)
+    repos = files = 0
+    for space in companies:
+        try:
+            children = [child for child in space.root.iterdir() if child.is_dir()]
+        except OSError:
+            children = []
+        inside = [Path(root) for root in registered if space.root in Path(root).parents]
+        for repo in dict.fromkeys(children + inside):
+            count = personal_note_files(repo)[1]
+            if count:
+                repos += 1
+                files += count
+    if not repos:
+        return CheckResult(name, True, "no personal notes inside company folders")
+    return CheckResult(
+        name,
+        False,
+        f"{repos} repo(s) inside company folders hold {files} personal people or note "
+        "file(s) in .project-memory/people or notes, readable by that company's sessions",
+        f"Move each repo's .project-memory/people and notes to ~/{NOTES_MOVED_FOLDER}/"
+        "<repo>-<time>/ (outside the work root); `project-context register <repo>` prints "
+        "the exact command",
+    )
 
 
 def _pending_chunks(engine: Any, project_id: str) -> int:
@@ -807,6 +942,34 @@ def check_records_index() -> CheckResult:
             "project-context doctor PROJECT_ID --repair (rebuilds that project's index)",
         )
     return CheckResult(name, True, "records_fts in step with records" + _unread_note(problems))
+
+
+def check_container_roots() -> CheckResult:
+    """No registered root is a container of projects (identity.container_reason, ADR 0014):
+    such a project's chats mix unrelated work. Retiring it is the user's call."""
+    from .identity import container_reason
+
+    name = "container_roots"
+    roots = _registered_roots()
+    flagged = []
+    for project_id, root in roots.items():
+        _check_deadline()
+        if container_reason(root, roots.values()):
+            flagged.append(project_id)
+    if not flagged:
+        return CheckResult(name, True, "no registered container folders")
+    from .models import ANY_SPACE_FLAG
+
+    more = f" (and the other {len(flagged) - 1} listed by doctor)" if len(flagged) > 1 else ""
+    # The flag lets the command reach a project of another space from whatever terminal the
+    # user runs it in (without it, retire sees only the current folder's space).
+    return CheckResult(
+        name,
+        False,
+        f"container folder registered as {len(flagged)} project(s)",
+        f"project-context retire {flagged[0]} {ANY_SPACE_FLAG} previews{more}; the user adds --yes",
+        paths=[f"{project_id}: {_display_path(str(roots[project_id]))}" for project_id in flagged],
+    )
 
 
 # --- Installer-backed checks --------------------------------------------------------------------
@@ -1075,8 +1238,11 @@ CHECKS: dict[str, Callable[[], CheckResult]] = {
     "quarantined_secrets": check_quarantined_secrets,
     "wall_settings": check_wall_settings,
     "cabinets": check_cabinets,
+    "legacy_personal": check_legacy_personal,
+    "company_personal_notes": check_company_personal_notes,
     "extraction_backlog": check_extraction_backlog,
     "records_index": check_records_index,
+    "container_roots": check_container_roots,
     "checksums": check_checksums,
     "launch_agent": check_launch_agent,
     "daily_run_overdue": check_daily_run_overdue,
@@ -1142,14 +1308,11 @@ def _run_one(name: str, network: bool) -> CheckResult:
 
 def load_status() -> dict[str, Any] | None:
     """The saved status, or None when it is missing, unreadable or not a status object."""
-    try:
-        data = json.loads(status_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return None
+    data = read_json(status_path(), None, "utf-8")
     if not isinstance(data, dict) or not isinstance(data.get("checks"), list):
         return None
     for item in data["checks"]:
-        # Before Task 51 a skipped network check was saved as ok with no `skipped` key.
+        # An older version saved a skipped network check as ok with no `skipped` key.
         if isinstance(item, dict) and item.get("detail") == SKIPPED and "skipped" not in item:
             item.update(skipped=True, ok=False)
     return data

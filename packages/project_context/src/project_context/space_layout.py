@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import sqlite3
 import stat
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Union
@@ -19,12 +20,24 @@ PERSONAL_FOLDER = "Personal"
 WORK_ROOT_ENV = "PROJECT_CONTEXT_WORK_ROOT"
 STATE_DIR = ".project-context"  # under HOME; spaces.state_dir() is the package accessor
 CONFIG_NAME = "config.toml"
+# The registry every client uses, under HOME (identity.default_registry_dir is the package view).
+REGISTRY_DIR = ".local/share/project-context"
+REGISTRY_NAME = "registry.sqlite"
 SUBDIRS = ("people", "notes", "notes/daily")
 # client -> (environment variable, default folder under HOME, folder of per-space cabinets)
 CLIENT_HOMES = {
     "claude-code": ("CLAUDE_CONFIG_DIR", ".claude", ".claude-spaces"),
     "codex": ("CODEX_HOME", ".codex", ".codex-spaces"),
 }
+# Native Claude Code plugin caches, relative to the Claude folder. A cache holding skills means
+# Claude loads that plugin natively (its skills, agents and hooks). Shared by the installer
+# (which then skips its own skill links) and the engine (which then leaves the code-map
+# refresh to the plugin's hooks).
+CLAUDE_PLUGIN_CACHES = {
+    "superpowers": "plugins/cache/superpowers-marketplace/superpowers",
+    "understand-anything": "plugins/cache/understand-anything/understand-anything",
+}
+PLUGIN_SKILL_MARKERS = "*/skills/*/SKILL.md"
 # Toolchain and system paths a company session may read (never write).
 SYSTEM_READ = (
     "/usr",
@@ -64,6 +77,22 @@ SHARED_CONFIG = {
     ),
     "codex": ("AGENTS.md", "plugins"),
 }
+# The shared environment repository (rules, skills, hooks, installer, engine) is the folder
+# the main Claude folder's links point into (<repo>/home/<name>). Company sessions may read
+# these parts of it, never write; its other entries (project memory, reports, scratch) stay
+# walled like any personal location.
+ENVIRONMENT_LINKS = ("CLAUDE.md", "rules", "skills", "hooks")
+ENVIRONMENT_READ = (
+    "home",
+    "scripts",
+    "packages",
+    "config",
+    "templates",
+    "docs",
+    "setup.sh",
+    "README.md",
+    "AGENTS.md",
+)
 # Read and write: device files such as /dev/null.
 DEVICES = ("/dev",)
 
@@ -315,6 +344,11 @@ def client_home(
     return home / default
 
 
+def native_claude_plugin(claude_home: Path, name: str) -> bool:
+    """True when the Claude folder's plugin cache holds the named native plugin's skills."""
+    return any((claude_home / CLAUDE_PLUGIN_CACHES[name]).glob(PLUGIN_SKILL_MARKERS))
+
+
 def main_client_home(client: str, home: Path, environ: Mapping[str, str]) -> Path:
     """Installer view: the user's main folder, never a per-space cabinet."""
     return client_home(client, home, profile_environ(home, environ), include_cabinets=False)
@@ -327,13 +361,172 @@ def cabinet(client: str, home: Path, space_id: str) -> Path:
 PROFILE_PREFIX = "space-"
 
 
+def environment_root(home: Path) -> Optional[str]:
+    """The shared environment repository the main Claude folder links into, or None."""
+    main = Path(home) / CLIENT_HOMES["claude-code"][1]
+    for name in ENVIRONMENT_LINKS:
+        link = main / name
+        if not link.is_symlink():
+            continue
+        target = Path(os.path.realpath(str(link)))
+        if target.name == name and target.parent.name == "home":
+            return str(target.parent.parent)
+    return None
+
+
+def environment_read(home: Path) -> List[str]:
+    """The shared parts of the environment repository that exist (read-only for companies)."""
+    root = environment_root(home)
+    if root is None:
+        return []
+    return [
+        os.path.join(root, name)
+        for name in ENVIRONMENT_READ
+        if os.path.lexists(os.path.join(root, name))
+    ]
+
+
+def _environment_private(root: str) -> List[str]:
+    """Entries of the environment repository that are not shared tooling."""
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return [root]  # unreadable: wall the whole repository
+    return [os.path.join(root, name) for name in names if name not in ENVIRONMENT_READ]
+
+
 def other_roots(
-    space: Dict[str, str], spaces: List[Dict[str, str]], walled: Sequence[str] = ()
+    space: Dict[str, str],
+    spaces: List[Dict[str, str]],
+    walled: Sequence[str] = (),
+    personal: Optional[Sequence[str]] = None,
 ) -> List[str]:
-    """Roots nobody in this space may reach: other spaces, then walled folders (see survey)."""
-    roots = [entry["root"] for entry in spaces if entry["id"] != space["id"]]
+    """Roots nobody in this space may reach: other spaces, walled folders, personal locations.
+
+    With `personal` (see personal_locations) those paths stand in for the personal space's
+    legacy `<work root>/Personal` entry, which then appears only when that folder exists (it
+    is a non-company child of the work root). Without it the legacy entry is always listed.
+    """
+    roots = [
+        entry["root"]
+        for entry in spaces
+        if entry["id"] != space["id"] and (personal is None or entry["kind"] != "personal")
+    ]
     roots.extend(path for path in walled if path not in roots and path != space["root"])
+    roots.extend(path for path in personal or () if path not in roots and path != space["root"])
     return roots
+
+
+def registered_roots(registry: Optional[Path]) -> List[str]:
+    """Project roots of a registry file, read-only; [] when it is missing or unreadable."""
+    if registry is None or not Path(registry).is_file():
+        return []
+    try:
+        uri = Path(os.path.abspath(str(registry))).as_uri() + "?mode=ro"
+        db = sqlite3.connect(uri, uri=True, timeout=1)
+        try:
+            rows = db.execute("SELECT root FROM projects").fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return []
+    return sorted({str(row[0]) for row in rows if isinstance(row[0], str) and row[0]})
+
+
+def _contains(outer: str, inner: str) -> bool:
+    """True when real path inner is outer or lies below it."""
+    return inner == outer or inner.startswith(outer.rstrip("/") + "/")
+
+
+def personal_locations(
+    root: Path,
+    found: "Survey",
+    registered: Sequence[str] = (),
+    environment: Optional[str] = None,
+) -> List[str]:
+    """Every personal location a company session must not reach (ADR 0015).
+
+    Each direct child of the work root (files and folders) that is not a company folder,
+    then each registered project root outside the work root that is not inside a company
+    folder. Never the work root, a company folder or one of their ancestors (a deny rule
+    there would wall the company off from itself); registered roots that no longer exist
+    are left out. Company and walled folders are matched by identity too, so an alias
+    (symlink) of one is skipped.
+    """
+    companies = [entry for entry in found.spaces if entry["kind"] == "company"]
+    company_keys = {key for key in map(identity, (e["root"] for e in companies)) if key}
+    company_keys.update(found.walled_keys)
+    real_root = os.path.realpath(str(root))
+    protected = [real_root] + [os.path.realpath(entry["root"]) for entry in companies]
+    located: List[str] = []
+    try:
+        names = sorted(os.listdir(real_root))
+    except OSError:
+        names = []
+    for name in names:
+        child = str(root / name)
+        if identity(child) in company_keys or os.path.realpath(child) in found.walled:
+            continue
+        located.append(child)
+    for path in registered:
+        real = os.path.realpath(path)
+        if not os.path.isabs(path) or not os.path.isdir(real):
+            continue
+        if any(_contains(real, guarded) or _contains(guarded, real) for guarded in protected):
+            continue  # inside the work root (covered above, or a company), or above it
+        if path not in located:
+            located.append(path)
+    if environment is not None:  # its shared tooling stays readable (ENVIRONMENT_READ)
+        real_environment = os.path.realpath(environment)
+        replaced: List[str] = []
+        for path in located:
+            parts = _environment_private(path) if os.path.realpath(path) == real_environment else [path]
+            replaced += [entry for entry in parts if entry not in replaced]
+        located = replaced
+    return located
+
+
+def unsafe_reason(path: str) -> Optional[str]:
+    """Why path cannot be written into a wall, or None: glob, control and relative paths, and
+    paths that are not valid UTF-8, are refused rather than escaped."""
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return "path is not valid UTF-8: " + ascii(path)
+    try:
+        _plain_path(path)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+class WallInputs(NamedTuple):
+    listed: List[Dict[str, str]]  # every survey space, unsafe roots included
+    spaces: List[Dict[str, str]]  # survey spaces whose roots can be written into a wall
+    walled: List[str]  # walled folders that can be written
+    personal: List[str]  # personal locations that can be written (personal_locations)
+    unsafe: Dict[str, str]  # path -> why it is left out of every wall
+
+
+def wall_inputs(root: Path, registry: Optional[Path], home: Optional[Path] = None) -> WallInputs:
+    """What every company wall is generated from: the one source for the installer's wall
+    writer and doctor's stale-wall check. Unsafe paths are left out (and listed), so one odd
+    folder name never freezes every space."""
+    found = survey(root)
+    environment = environment_root(home) if home is not None else None
+    personal = personal_locations(root, found, registered_roots(registry), environment)
+    unsafe: Dict[str, str] = {}
+    for path in [entry["root"] for entry in found.spaces] + list(found.walled) + personal:
+        reason = unsafe_reason(path)
+        if reason:
+            unsafe[path] = reason
+    return WallInputs(
+        found.spaces,
+        [entry for entry in found.spaces if entry["root"] not in unsafe],
+        [path for path in found.walled if path not in unsafe],
+        [path for path in personal if path not in unsafe],
+        unsafe,
+    )
 
 
 _PATTERN_CHARS = frozenset("*?[]\\{}")
@@ -368,17 +561,28 @@ def plain_path(path: str) -> str:
 
 
 def _anchored(root: str) -> str:
-    # Claude permission rules: // means absolute
+    # Claude permission rules: // means absolute; a file is denied by its exact path
+    if os.path.isfile(root):
+        return "//" + _plain_path(root).lstrip("/")
     return "//" + _plain_path(root).lstrip("/") + "/**"
 
 
+def claude_read_rule(root: str) -> str:
+    """The Read deny rule claude_wall writes for root (doctor's stale-wall check reads it)."""
+    return "Read(" + _anchored(root) + ")"
+
+
 def claude_wall(
-    space: Dict[str, str], spaces: List[Dict[str, str]], walled: Sequence[str] = ()
+    space: Dict[str, str],
+    spaces: List[Dict[str, str]],
+    walled: Sequence[str] = (),
+    personal: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    """Claude Code entries: file tools stay in the working folders; other spaces denied."""
+    """Claude Code entries: file tools stay in the working folders; other spaces and
+    personal locations (personal_locations) denied."""
     deny = [
         tool + "(" + _anchored(root) + ")"
-        for root in other_roots(space, spaces, walled)
+        for root in other_roots(space, spaces, walled, personal)
         for tool in ("Read", "Edit", "Cd")
     ]
     values = {
@@ -397,21 +601,32 @@ def _toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
+def _profile_line(path: str, mode: str) -> str:
+    return _toml_string(_plain_path(path)) + " = " + _toml_string(mode)
+
+
+def codex_deny_line(root: str) -> str:
+    """The deny line codex_profile writes for root (doctor's stale-wall check reads it)."""
+    return _profile_line(root, "deny")
+
+
 def codex_profile(
     space: Dict[str, str],
     spaces: List[Dict[str, str]],
     home: Path,
     walled: Sequence[str] = (),
+    personal: Optional[Sequence[str]] = None,
 ) -> List[str]:
     """TOML lines of the company's Codex permission profile (Codex beta permission profiles)."""
     name = codex_profile_name(space["id"])
     entries = [(space["root"], "write")]
-    entries += [(root, "deny") for root in other_roots(space, spaces, walled)]
+    entries += [(root, "deny") for root in other_roots(space, spaces, walled, personal)]
     entries += [(path, "write") for path in DEVICES]
     entries += [
         (path, "read") for path in SYSTEM_READ if os.path.exists(path) and not os.path.islink(path)
     ]
     entries += [(str(home / rel), "read") for rel in HOME_READ if (home / rel).exists()]
+    entries += [(path, "read") for path in environment_read(home)]
     main = home / CLIENT_HOMES["codex"][1]
     entries += [
         (str(main / rel), "read") for rel in SHARED_CONFIG["codex"] if (main / rel).exists()
@@ -429,7 +644,7 @@ def codex_profile(
     for path, mode in entries:
         if path not in seen:
             seen.add(path)
-            lines.append(_toml_string(_plain_path(path)) + " = " + _toml_string(mode))
+            lines.append(_profile_line(path, mode))
     return lines
 
 

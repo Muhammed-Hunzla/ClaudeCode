@@ -5,6 +5,7 @@ content must never be indexed or injected; the installer's SECRET_DENY and the g
 guard cannot import this package, so tests assert that both stay covered by it.
 """
 
+import hashlib
 import os
 from pathlib import Path
 
@@ -24,6 +25,12 @@ def inside(path: Path, root: Path) -> bool:
         return path.resolve().is_relative_to(root.resolve())
     except (OSError, RuntimeError):
         return False
+
+
+def file_sha256(path: Path) -> str:
+    """Hex SHA-256 of a file read in chunks; raises OSError when it cannot be read."""
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _lower_parts(path: Path) -> tuple[str, ...]:

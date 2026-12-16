@@ -12,8 +12,8 @@ rule here for that message.
 ## Base: the Communication Playbook
 `references/communication-playbook-full-text.md` beside this file is the user's 54-page
 Communication Playbook. Read only the pages relevant to the situation (search `## Page N`; its
-table of contents maps topics to pages) and apply its patterns. `references/Communication_Playbook.pdf`
-is the original when the text extraction is unclear. The rules below sit on top of the playbook.
+table of contents maps topics to pages) and apply its patterns. The text version is the only copy
+shipped with this skill. The rules below sit on top of the playbook.
 
 ## 1. Choose the tone level
 Use the strongest clue first:

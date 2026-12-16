@@ -20,10 +20,11 @@ def serve(engine: Any) -> None:
         from pathlib import Path
 
         from .routing import publish_context as publish
+        from .spaces import with_wall_refresh
 
         result = engine.register(Path(root), name)
         publish(engine, result["project_id"])
-        return result
+        return with_wall_refresh(result, Path(result["root"]))
 
     @server.tool()
     def bind_session(client: str, session_id: str, project_id: str) -> dict:
@@ -50,7 +51,7 @@ def serve(engine: Any) -> None:
         workspace_roots: list[str] | None = None,
     ) -> dict:
         """Resolve explicit project or established session/workspace without guessing."""
-        return engine.resolve_project(client, session_id, explicit_ref, workspace_roots)
+        return engine.caller_resolve(client, session_id, explicit_ref, workspace_roots)
 
     @server.tool()
     def search_context(

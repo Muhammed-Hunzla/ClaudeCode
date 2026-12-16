@@ -12,10 +12,14 @@ import subprocess
 import sys
 from collections.abc import Callable, Hashable, Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Self
 
 from . import space_layout
+
+# A project's git-ignored memory folder: its store, resume notes and personal notes.
+MEMORY_FOLDER = ".project-memory"
 
 
 @dataclass(frozen=True)
@@ -107,8 +111,84 @@ def folder_identity(path: Path | str, strict: bool = False) -> tuple[int, int] |
 
 
 def personal_space() -> Space:
+    """The personal space: every folder outside a company. It has no folder of its own;
+    `<work root>/Personal` is only its legacy location, kept walled from company sessions
+    and never created (personal notes and people live in each repo, see notes_space)."""
     root = work_root() / space_layout.PERSONAL_FOLDER
     return make_space(space_layout.PERSONAL_ID, "personal", root)
+
+
+def notes_space(space: Space, project_root: Path) -> Space:
+    """Where a project's people files, notes and daily notes live (the one place it is decided).
+
+    A company keeps them in its folder (`<company>/people`, `notes`, `notes/daily`), shared by
+    its repos. The personal space has no folder: each personal repo keeps its own inside its
+    git-ignored `.project-memory/` (`people/`, `notes/`, `notes/daily/`), read by that repo only.
+    """
+    if space.kind != "personal":
+        return space
+    return make_space(space.id, space.kind, Path(project_root) / MEMORY_FOLDER)
+
+
+# Personal people files and notes inside a repo (notes_space) and where the move advice sends
+# them: a folder under HOME, outside the work root, so no company session can reach it.
+PERSONAL_NOTE_FOLDERS = ("people", "notes")
+NOTES_MOVED_FOLDER = "_personal-notes-moved"
+NOTE_SCAN_LIMIT = 1000  # entries looked at per repo (doctor runs at SessionStart)
+
+
+def personal_note_files(project_root: Path) -> tuple[list[Path], int]:
+    """(the repo's `.project-memory/people` and `notes` folders that hold files, file count).
+
+    Bounded by NOTE_SCAN_LIMIT entries; symlinked folders are not followed."""
+    folders: list[Path] = []
+    count = seen = 0
+    for name in PERSONAL_NOTE_FOLDERS:
+        folder = Path(project_root) / MEMORY_FOLDER / name
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        found = 0
+        for _base, dirs, files in os.walk(folder):
+            found += len(files)
+            seen += len(dirs) + len(files)
+            if seen >= NOTE_SCAN_LIMIT:
+                break
+        if found:
+            folders.append(folder)
+            count += found
+    return folders, count
+
+
+def company_notes_refusal(project_root: Path) -> str | None:
+    """Why `project_root` may not be registered, or None (review 9, I2; ADR 0015).
+
+    A repo inside a company folder whose `.project-memory/people` or `notes` hold files is
+    carrying personal people files or notes into that company (every session of it could
+    read them): refused, with the exact command that moves them out of the work root first.
+    """
+    space = space_for_path(Path(project_root))
+    if space.kind != "company":
+        return None
+    folders, count = personal_note_files(project_root)
+    if not count:
+        return None
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    destination = Path.home() / NOTES_MOVED_FOLDER / f"{Path(project_root).name}-{stamp}"
+    command = (
+        "mkdir -p "
+        + shlex.quote(str(destination))
+        + " && mv "
+        + " ".join(shlex.quote(str(folder)) for folder in folders)
+        + " "
+        + shlex.quote(str(destination))
+        + "/"
+    )
+    return (
+        f"Refused: {project_root} is inside the company folder {space.root}, but its "
+        f"{MEMORY_FOLDER}/people and notes hold {count} personal file(s) that every "
+        f"session of that company could read. Move them to a personal location outside the "
+        f"work root first, then register again: {command}"
+    )
 
 
 def list_spaces() -> list[Space]:
@@ -163,10 +243,6 @@ def space_for_path(path: Path) -> Space:
     """The realpath decides: a repo symlinked into a company folder stays where it really is."""
     resolved = Path(os.path.realpath(os.path.expanduser(str(path))))
     return marker_space(resolved) or personal_space()
-
-
-def same_space(a: Path, b: Path) -> bool:
-    return space_for_path(a).id == space_for_path(b).id
 
 
 def client_config_dir(client: str) -> Path:
@@ -436,6 +512,32 @@ def _generate_settings() -> str:
     return SettingsStatus("generated", notes + errors)
 
 
+def refresh_walls(changed: Path | None = None) -> str | None:
+    """Regenerate every company's walls through the installer (the one wall writer).
+
+    Called after a personal location may have changed (`register`, `retire`) and by
+    `space refresh`. None when nothing needs writing: no company space exists, or `changed`
+    lies in a company (company repos are not personal locations).
+    """
+    if not any(space.kind == "company" for space in list_spaces()):
+        return None
+    if changed is not None and space_for_path(Path(changed)).kind == "company":
+        return None
+    return _generate_settings()
+
+
+def with_wall_refresh(result: dict[str, Any], changed: Path | None) -> dict[str, Any]:
+    """result plus `walls` (and `walls_notes`) when refresh_walls(changed) ran; used by the
+    CLI's register and retire and the MCP register tool."""
+    status = refresh_walls(changed)
+    if status is not None:
+        result["walls"] = str(status)
+        notes = list(getattr(status, "notes", []))
+        if notes:
+            result["walls_notes"] = notes
+    return result
+
+
 def _folder_name(value: str) -> str:
     if value in {"", ".", ".."} or "/" in value or value.startswith("."):
         raise ValueError("The space name must be a plain folder name")
@@ -472,20 +574,23 @@ def _undo(created: list[Path]) -> None:
 
 
 def create_space(space_id: str, name: str | None = None) -> dict[str, Any]:
-    """Create <work root>/<name or id> as a space and have the installer write its walls.
+    """Create <work root>/<name or id> as a company space and have the installer write its walls.
 
     Idempotent for an existing space of the same id; never overwrites a marker or removes
-    anything (a failed installer run leaves the folder in place).
+    anything (a failed installer run leaves the folder in place). The personal space has no
+    folder (ADR 0015): `personal` creates and generates nothing and only says where its notes are.
     """
     if not space_layout.valid_id(space_id):
         raise ValueError(
             "Space ids are 1-40 lowercase letters, digits or '-', starting alphanumeric"
         )
-    kind = "personal" if space_id == space_layout.PERSONAL_ID else "company"
     if name is not None:
         _folder_name(name)
-    folder = space_layout.PERSONAL_FOLDER if kind == "personal" else _folder_name(name or space_id)
-    if kind == "company" and folder.lower() == space_layout.PERSONAL_FOLDER.lower():
+    if space_id == space_layout.PERSONAL_ID:
+        return {"id": space_id, "kind": "personal", "root": None, "notes": [PERSONAL_NOTE]}
+    kind = "company"
+    folder = _folder_name(name or space_id)
+    if folder.lower() == space_layout.PERSONAL_FOLDER.lower():
         raise ValueError(f"'{folder}' is reserved for the personal space")
     root = work_root() / folder
     space_layout.plain_path(str(root))  # walls cannot be written for glob or control characters
@@ -548,26 +653,37 @@ def create_space(space_id: str, name: str | None = None) -> dict[str, Any]:
             "it was kept. Fix the problem and run the command again."
             + "".join(" " + note for note in notes)
         )
-    if kind == "company":
-        listed = {"id": space_id, "name": name or folder, "kind": kind, "root": str(root)}
-        if shutil.which("direnv") is None:
-            alternative = space_layout.shell_alternative(listed, Path.home())
-            result["direnv"] = "direnv not found; in each new shell run: " + alternative
-        else:
-            result["direnv"] = "run once: direnv allow " + shlex.quote(str(root))
+    listed = {"id": space_id, "name": name or folder, "kind": kind, "root": str(root)}
+    if shutil.which("direnv") is None:
+        alternative = space_layout.shell_alternative(listed, Path.home())
+        result["direnv"] = "direnv not found; in each new shell run: " + alternative
+    else:
+        result["direnv"] = "run once: direnv allow " + shlex.quote(str(root))
     return result
 
 
+PERSONAL_NOTE = (
+    "The personal space has no folder: every repo outside a company folder is personal and "
+    "keeps its people files, notes and daily notes in its own git-ignored .project-memory/ "
+    "(people/, notes/, notes/daily/)."
+)
+
+
 def describe_spaces() -> list[dict[str, Any]]:
+    """The spaces for `space list`; personal has no root folder (its notes are per repo)."""
     active = space_for_path(Path.cwd()).id
-    return [
-        {
-            "id": entry["id"],
-            "name": entry["name"],
-            "kind": entry["kind"],
-            "root": entry["root"],
-            "exists": Path(entry["root"]).is_dir(),
-            "active": entry["id"] == active,
-        }
-        for entry in space_layout.scan(work_root())
-    ]
+    listed = []
+    for entry in space_layout.scan(work_root()):
+        personal = entry["kind"] == "personal"
+        listed.append(
+            {
+                "id": entry["id"],
+                "name": entry["name"],
+                "kind": entry["kind"],
+                "root": None if personal else entry["root"],
+                "exists": True if personal else Path(entry["root"]).is_dir(),
+                "active": entry["id"] == active,
+                **({"notes": PERSONAL_NOTE} if personal else {}),
+            }
+        )
+    return listed

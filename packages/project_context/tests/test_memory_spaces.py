@@ -3,6 +3,7 @@
 import json
 import os
 import sqlite3
+import subprocess
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -10,7 +11,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from project_context import cli, health, knowledge, retrieval, space_layout, spaces, wall_guard
+from project_context import (
+    cli,
+    health,
+    imports,
+    knowledge,
+    maintenance,
+    retrieval,
+    space_layout,
+    spaces,
+    wall_guard,
+)
 from project_context.engine import Engine
 from project_context.hooks import handle_hook
 from project_context.identity import Identity
@@ -19,9 +30,8 @@ UNKNOWN = "Unknown project ID"
 
 
 @pytest.fixture
-def memory(work_spaces, tmp_path):
+def memory(work_spaces, tmp_path, engine):
     """Projects in Acme, Beta and Personal, plus one outside the work root (personal)."""
-    engine = Engine(tmp_path / "registry")
     folders = {
         "acme": work_spaces.acme / "repo",
         "beta": work_spaces.beta / "repo",
@@ -241,8 +251,9 @@ def test_symlinked_project_root_belongs_to_the_space_it_really_is_in(memory):
         assert spaces.space_for_path(upper).id == "acme"
 
 
-def test_no_spaces_at_all_behaves_exactly_as_before(tmp_path, monkeypatch, capsys, mcp_tools):
-    engine = Engine(tmp_path / "registry")
+def test_no_spaces_at_all_behaves_exactly_as_before(
+    tmp_path, engine, monkeypatch, capsys, mcp_tools
+):
     folders = [tmp_path / "one", tmp_path / "two"]
     ids = []
     for folder in folders:
@@ -667,6 +678,8 @@ def test_every_project_command_is_scoped_and_only_admin_ones_take_any_space():
     assert cli.ADMIN_COMMANDS == {
         "forget",
         "condense",
+        "slim",
+        "retire",
         "doctor",
         "import-history",
         "import-transcript",
@@ -711,6 +724,8 @@ def _admin_args(memory, command, project):
     return {
         "forget": ["forget", project, "Pat Personal"],
         "condense": ["condense", project],
+        "slim": ["slim", project],
+        "retire": ["retire", project],
         # The doctor's exit code follows its health checks; one that passes in a test HOME.
         "doctor": ["doctor", project, "--check", "rule_budget", "--no-network"],
         "import-history": ["import-history", project],
@@ -794,7 +809,6 @@ def test_any_space_is_an_argparse_error_outside_admin_commands(memory, capsys, a
 
 def test_hooks_never_need_a_cross_space_admin_call(memory, monkeypatch):
     """Hooks import and condense through the engine, inside the session's own space."""
-    from project_context import imports, maintenance
 
     seen = []
     real_history, real_maintain = imports.import_history, maintenance.maintain_context
@@ -850,8 +864,6 @@ def test_receipt_gate_cli_call_works_inside_the_sessions_own_space(memory, monke
 
 
 def _git(*args, cwd):
-    import subprocess
-
     subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
         cwd=cwd,
@@ -860,7 +872,7 @@ def _git(*args, cwd):
     )
 
 
-def test_linked_worktree_whose_main_checkout_is_in_another_space_is_refused(work_spaces, tmp_path):
+def test_linked_worktree_whose_main_checkout_is_in_another_space_is_refused(engine, work_spaces):
     main = work_spaces.beta / "main"
     main.mkdir()
     _git("init", "-q", cwd=main)
@@ -869,7 +881,6 @@ def test_linked_worktree_whose_main_checkout_is_in_another_space_is_refused(work
     _git("commit", "-qm", "init", cwd=main)
     linked = work_spaces.acme / "linked"
     _git("worktree", "add", "-q", str(linked), cwd=main)
-    engine = Engine(tmp_path / "registry")
     engine.space = spaces.space_for_path(linked)
     assert engine.space.id == "acme"
     with pytest.raises(ValueError, match="outside the active space"):

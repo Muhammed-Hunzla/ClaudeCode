@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from project_context import continuity, retrieval, session_log, spaces, verify_gate
-from project_context.engine import Engine
 
 
 def begin(engine, project, root, client="claude-code", session="s", turn="t1"):
@@ -79,8 +78,7 @@ def test_space_is_unknown_without_the_spaces_module(git_project, monkeypatch):
     assert session_log.pinned(engine, project, "claude-code", "s") is None
 
 
-def test_a_turn_without_git_is_logged(tmp_path, fake_spaces):
-    engine = Engine(tmp_path / "registry")
+def test_a_turn_without_git_is_logged(tmp_path, engine, fake_spaces):
     plain = tmp_path / "plain"
     plain.mkdir()
     project = engine.register(plain)["project_id"]
@@ -167,8 +165,7 @@ def make_project(engine, base, name):
     return root, engine.register(root)["project_id"]
 
 
-def test_each_space_note_holds_only_its_own_projects_rows(tmp_path, monkeypatch):
-    engine = Engine(tmp_path / "registry")
+def test_each_space_note_holds_only_its_own_projects_rows(tmp_path, engine, monkeypatch):
     a, b = two_spaces(tmp_path, monkeypatch)
     _, project_a = make_project(engine, tmp_path / "Work" / "A", "alpha")
     _, project_b = make_project(engine, tmp_path / "Work" / "B", "beta")
@@ -182,8 +179,9 @@ def test_each_space_note_holds_only_its_own_projects_rows(tmp_path, monkeypatch)
     assert "beta" in note_b and "alpha" not in note_b and "verify passed" not in note_b
 
 
-def test_a_row_pinned_to_another_space_stays_out_of_this_projects_note(tmp_path, monkeypatch):
-    engine = Engine(tmp_path / "registry")
+def test_a_row_pinned_to_another_space_stays_out_of_this_projects_note(
+    tmp_path, engine, monkeypatch
+):
     a, b = two_spaces(tmp_path, monkeypatch)
     _, project_a = make_project(engine, tmp_path / "Work" / "A", "alpha")
     monkeypatch.setattr(spaces, "pinned_space", lambda e, p, client, session: b)
@@ -363,8 +361,7 @@ def test_a_multi_line_key_block_in_a_resume_note_never_reaches_the_note(
     assert not [line for line in lines[1:-1] if line in text]
 
 
-def test_a_non_git_project_with_two_stops_logs_one_row(tmp_path, fake_spaces):
-    engine = Engine(tmp_path / "registry")
+def test_a_non_git_project_with_two_stops_logs_one_row(tmp_path, engine, fake_spaces):
     plain = tmp_path / "plain"
     plain.mkdir()
     project = engine.register(plain)["project_id"]
@@ -480,8 +477,7 @@ def test_the_daily_note_reads_member_stores_read_only(git_project, fake_spaces, 
     assert "verify passed" in text and "unavailable" not in text
 
 
-def test_a_store_without_a_session_log_renders_no_rows(tmp_path, fake_spaces):
-    engine = Engine(tmp_path / "registry")
+def test_a_store_without_a_session_log_renders_no_rows(tmp_path, engine, fake_spaces):
     root = tmp_path / "fresh"
     root.mkdir()
     engine.register(root)

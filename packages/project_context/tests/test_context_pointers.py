@@ -1,22 +1,26 @@
 import json
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
+from helpers import make_engine
 
-from project_context import models, retrieval, spaces
-from project_context.engine import Engine
-from project_context.ingest import keyed, redact_secrets
+from project_context import (
+    code_graph,
+    hooks,
+    ingest,
+    knowledge,
+    models,
+    retrieval,
+    spaces,
+    storage,
+    wall_guard,
+)
+from project_context.ingest import clip_text, keyed, redact_secrets
 from project_context.retrieval import Pointer
 
 FAKE_SECRET = "ghp_" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7d"
-
-
-def make_engine(tmp_path):
-    root = tmp_path / "project"
-    root.mkdir()
-    engine = Engine(tmp_path / "registry")
-    return engine, engine.register(root)["project_id"], root
 
 
 def add_event(engine, project, source_id, body, *, source="test", session="s1", role="user"):
@@ -64,7 +68,6 @@ def test_clip_never_cuts_inside_a_redaction_marker():
 
 def test_clip_and_ingest_clip_share_one_marker_rule():
     # Same text, same marker straddling the cut: both clippers back up to the marker start.
-    from project_context.ingest import clip_text
 
     text = "ab[REDACTED]cdefghij"
     assert clip_text(text, 6) == "ab…"
@@ -157,36 +160,6 @@ def test_search_context_still_uses_the_same_terms(tmp_path):
     assert "violet" in json.dumps(packet["evidence"])
 
 
-@pytest.mark.parametrize(
-    "prompt",
-    [
-        "ok",
-        "OK!",
-        "thanks",
-        "go ahead.",
-        "/foo",
-        "/review 12",
-        "   ",
-        "short but real ask",
-        '<pasted_content id="1">' + "x" * 400 + "</pasted_content> fix it",
-        '<pasted_content id="2"/> and this one',
-    ],
-)
-def test_should_skip_trivial_prompts(prompt):
-    assert retrieval.should_skip(prompt)
-
-
-@pytest.mark.parametrize(
-    "prompt",
-    [
-        "/Users/me/app/main.py has a failing import, please look",
-        "What did we decide about the header colour scheme?",
-    ],
-)
-def test_should_not_skip_real_questions(prompt):
-    assert not retrieval.should_skip(prompt)
-
-
 def test_query_terms_drop_terms_that_fold_to_nothing():
     assert retrieval.query_terms("render _ __ header ___") == ["render", "header"]
 
@@ -232,14 +205,7 @@ def test_should_skip_stop_continuation_prompts(prefix):
     assert retrieval.should_skip("  " + prefix + " more than twenty five characters of text")
 
 
-@pytest.mark.parametrize("prompt", ["Thanks…", "OK。", "Go Ahead!!!", "“LGTM”"])
-def test_should_skip_acknowledgements_with_unicode_punctuation(prompt):
-    assert retrieval.should_skip(prompt)
-
-
 def test_strip_pasted_is_linear_on_huge_prompts():
-    import time
-
     cases = [
         "<pasted_content " * 60000,
         "<pasted_content id=1>" + "x" * 1_000_000,
@@ -274,20 +240,44 @@ def test_context_paused_only_checks_existence_of_a_symlinked_switch(tmp_path, mo
 @pytest.mark.parametrize(
     "prompt",
     [
+        # was test_should_not_skip_real_questions
+        "/Users/me/app/main.py has a failing import, please look",
+        "What did we decide about the header colour scheme?",
+        # was test_path_first_prompts_are_not_slash_commands
         "/etc is full, how do I clean it up safely?",
         "/tmp /var are filling up quickly please help",
-        "/Users/me/app/main.py has a failing import, please look",
         "/var/log/system.log keeps growing, what should I do?",
     ],
 )
-def test_path_first_prompts_are_not_slash_commands(prompt):
+def test_prompts_that_should_not_skip(prompt):
     assert not retrieval.should_skip(prompt)
 
 
 @pytest.mark.parametrize(
-    "prompt", ["/foo", "/review 12", "/plugin:cmd arg", "/foo\nlong text " * 5]
+    "prompt",
+    [
+        # was test_should_skip_trivial_prompts
+        "ok",
+        "OK!",
+        "thanks",
+        "go ahead.",
+        "/foo",
+        "/review 12",
+        "   ",
+        "short but real ask",
+        '<pasted_content id="1">' + "x" * 400 + "</pasted_content> fix it",
+        '<pasted_content id="2"/> and this one',
+        # was test_should_skip_acknowledgements_with_unicode_punctuation
+        "Thanks…",
+        "OK。",
+        "Go Ahead!!!",
+        "“LGTM”",
+        # was test_slash_commands_still_skip
+        "/plugin:cmd arg",
+        "/foo\nlong text " * 5,
+    ],
 )
-def test_slash_commands_still_skip(prompt):
+def test_prompts_that_should_skip(prompt):
     assert retrieval.should_skip(prompt)
 
 
@@ -385,10 +375,6 @@ def test_records_fts_backfill_failure_never_blocks_connect(tmp_path):
 
 
 def test_backfill_reraises_the_original_error_when_sqlite_already_rolled_back():
-    import sqlite3
-
-    from project_context import storage
-
     class AutoRolledBack:
         """SQLite rolled the whole transaction back itself (e.g. disk full): no savepoint."""
 
@@ -430,8 +416,6 @@ def _shadow_blobs(engine, project):
 
 
 def test_forget_purges_records_fts_pointer_tables_and_shown_set(tmp_path):
-    from project_context import knowledge
-
     engine, project, _ = make_engine(tmp_path)
     keep = add_event(engine, project, "k", "Keep the header sticky")
     engine.record_record(project, "requirement", "Keep the header sticky", [keep])
@@ -479,8 +463,6 @@ def test_forget_purges_records_fts_pointer_tables_and_shown_set(tmp_path):
 
 
 def test_forget_removal_check_repairs_orphaned_search_rows(tmp_path):
-    from project_context import knowledge
-
     engine, project, _ = make_engine(tmp_path)
     event = add_event(engine, project, "e1", "Zanzibarquokka dashboards please")
     target = engine.record_record(project, "requirement", "Zanzibarquokka", [event])["record_id"]
@@ -559,8 +541,6 @@ def test_records_fts_reindexes_only_when_title_or_body_change(tmp_path):
 
 
 def test_reset_shown_runs_from_the_session_start_hook(tmp_path, monkeypatch):
-    from project_context import hooks
-
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     engine, project, _ = make_engine(tmp_path)
     retrieval.mark_shown(engine, project, "codex", "parent", ["fetch:a"])
@@ -764,8 +744,6 @@ def test_current_session_and_prompt_events_are_not_pointed_at(tmp_path):
 
 
 def test_pointers_respect_the_active_space(tmp_path, monkeypatch):
-    from project_context import wall_guard
-
     engine, project, _ = make_engine(tmp_path)
     seed_rules(engine, project, 1)
     prompt = "What did we decide about the header colour rules?"
@@ -815,8 +793,7 @@ def _seed_everything(engine, project, root):
 
 
 @pytest.fixture
-def walled(work_spaces, tmp_path):
-    engine = Engine(tmp_path / "registry")
+def walled(engine, work_spaces):
     roots = {"acme": work_spaces.acme / "repo", "mine": work_spaces.personal / "repo"}
     ids = {name: engine.register(root)["project_id"] for name, root in roots.items()}
     for name, root in roots.items():
@@ -845,14 +822,6 @@ def test_a_pinned_session_never_sees_another_spaces_pointers(
     assert retrieval.pointers(engine, ids[own], WALL_PROMPT, "codex", session)
 
 
-def test_a_sealed_pin_gets_no_pointers(walled, monkeypatch):
-    engine, ids, _ = walled
-    monkeypatch.setattr(spaces, "pinned_space", lambda *_args: spaces._corrupt_pin())
-    for project in ids.values():
-        assert retrieval.rank(engine, project, WALL_PROMPT, "codex", "company") == []
-        assert retrieval.pointers(engine, project, WALL_PROMPT, "codex", "company") == []
-
-
 def test_an_active_engine_space_also_walls_pointers(walled):
     engine, ids, roots = walled
     engine.space = spaces.space_for_path(roots["acme"])
@@ -873,7 +842,6 @@ def test_fetch_evidence_by_record_id_keeps_the_space_wall(walled):
 
 def _quarantined_event(engine, project, monkeypatch, body):
     """An event whose secret survived redaction, so ingest quarantines it."""
-    from project_context import ingest
 
     with monkeypatch.context() as patch:
         patch.setattr(ingest, "redact_secrets", lambda text: text)
@@ -961,8 +929,6 @@ def _big_graph(min_bytes):
 
 
 def test_a_large_changed_graph_is_deferred_off_the_prompt_path(tmp_path, monkeypatch):
-    from project_context import code_graph
-
     engine, project, root = make_engine(tmp_path)
     seed_rules(engine, project, 1)
     (root / ".ua").mkdir()
@@ -1020,8 +986,6 @@ def test_pointers_report_refresh_warnings_through_notes(tmp_path, monkeypatch):
 
 
 def test_no_graph_over_the_cap_is_parsed_even_through_the_fallback(tmp_path, monkeypatch):
-    from project_context import code_graph
-
     engine, project, root = make_engine(tmp_path)
     seed_rules(engine, project, 1)
     (root / ".ua").mkdir()
@@ -1177,3 +1141,61 @@ def test_plain_search_context_is_unchanged(tmp_path):
         row["event_id"] for row in retrieval.search_context(engine, project, word)["evidence"]
     }
     assert noise[-1] in evidence
+
+
+def _agents_md_noise(engine, project, word):
+    """Five captured AGENTS.md instruction blocks that all mention `word` (the 2026-12-12 live
+    lookup returned five of these and nothing else)."""
+    return [
+        add_event(
+            engine,
+            project,
+            f"agents-{index}",
+            f"# AGENTS.md instructions for /repo\n\nAlways {word} the build. Rule {index}.",
+            session=f"codex-{index}",
+        )
+        for index in range(5)
+    ]
+
+
+def test_agents_md_instruction_events_never_crowd_out_real_pointers(tmp_path):
+    engine, project, _ = make_engine(tmp_path)
+    word = "quokka"
+    noise = _agents_md_noise(engine, project, word)
+    kept = add_event(engine, project, "real", f"We decided the {word} release ships Friday")
+    record = engine.record_decision(
+        project,
+        title=f"Ship the {word} release on Friday",
+        source_event_ids=[kept],
+        status="proposed",
+    )
+    found = retrieval.pointers(engine, project, f"when does the {word} release ship", "x", "y")
+    locators = [pointer.locator for pointer in found]
+    assert f"fetch:{record['record_id']}" in locators
+    assert f"fetch:{kept}" in locators
+    assert not any(f"fetch:{event}" == locator for event in noise for locator in locators)
+
+
+def test_agents_md_events_are_not_indexed_for_search(tmp_path):
+    engine, project, _ = make_engine(tmp_path)
+    noise = _agents_md_noise(engine, project, "wombat")
+    with engine.connect(project) as db:
+        indexed = {row[0] for row in db.execute("SELECT event_id FROM events_fts")}
+        stored = {row[0] for row in db.execute("SELECT event_id FROM events")}
+    assert set(noise) <= stored  # kept for provenance
+    assert indexed.isdisjoint(noise)
+    assert engine.search_context(project, "wombat build")["evidence"] == []
+
+
+def test_agents_md_events_already_indexed_by_an_old_store_are_still_filtered(tmp_path):
+    engine, project, _ = make_engine(tmp_path)
+    word = "numbat"
+    noise = _agents_md_noise(engine, project, word)
+    kept = add_event(engine, project, "real", f"The {word} cache lives in Redis")
+    with engine.connect(project) as db:  # an older store indexed every event
+        for event_id in noise:
+            body = db.execute("SELECT body FROM events WHERE event_id=?", (event_id,)).fetchone()
+            db.execute("INSERT INTO events_fts(event_id,body) VALUES(?,?)", (event_id, body[0]))
+        found = retrieval._memory_list(db, [word], "other", "other-session")
+    locators = [pointer.locator for pointer, _ in found]
+    assert locators == [f"fetch:{kept}"]

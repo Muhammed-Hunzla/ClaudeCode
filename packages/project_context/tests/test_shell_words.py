@@ -16,6 +16,16 @@ def test_segments_split_outside_quotes_only():
     ]
 
 
+def test_segments_can_keep_each_pipeline_whole():
+    command = "cat a | grep b || echo c && sort d | uniq; ls 'x | y'"
+    assert shell_words.segments(command, split_pipes=False) == [
+        "cat a | grep b ",
+        " echo c ",
+        " sort d | uniq",
+        " ls 'x | y'",
+    ]
+
+
 def test_substitutions_and_words():
     assert shell_words.substitutions("echo $(rm -rf x) `ls y`") == ["rm -rf x", "ls y"]
     assert shell_words.words("rm -rf 'my dir' b") == ["rm", "-rf", "my dir", "b"]
@@ -42,11 +52,9 @@ def test_payload_helpers_and_deny_shape():
     assert decision["hookSpecificOutput"]["permissionDecisionReason"] == "because"
 
 
-def test_strip_prefixes_and_shell_script_are_shared():
+def test_strip_prefixes_and_shells_are_shared():
     words = shell_words.words("sudo FOO=1 env nice (rm -rf src)")
     assert shell_words.strip_prefixes(words) == ["rm", "-rf", "src"]
-    assert shell_words.shell_script(["-lc", "git status"]) == "git status"
-    assert shell_words.shell_script(["script.sh"]) is None
     assert "bash" in shell_words.SHELLS
 
 
@@ -70,7 +78,6 @@ def test_strip_prefixes_and_shell_script_are_shared():
 )
 def test_shell_invocation_skips_options_after_dash_c(args, expected):
     assert shell_words.shell_invocation(args) == expected
-    assert shell_words.shell_script(args) == (expected[1] if expected[0] == "c" else None)
 
 
 def test_shell_invocation_fish_command_options():
@@ -96,6 +103,16 @@ def test_expands_ignores_single_quoted_text():
     assert not shell_words.expands("echo '$HOME is literal'")
     assert not shell_words.expands("git commit -m 'costs $5'")
     assert shell_words.expands("echo price: 5$")  # allow-list: any $ is "can't tell"
+
+
+def test_expands_allows_a_literal_backslash_inside_double_quotes():
+    assert not shell_words.expands('grep -n -i -A3 "next\\|todo\\|pending" NOTES.md')
+    assert not shell_words.expands('grep "a\\.b" x')
+    assert shell_words.words('grep "a\\|b" x') == ["grep", "a\\|b", "x"]
+    # Before $ ` " \ or a newline the backslash is an escape: still "can't tell".
+    for command in ('echo "\\$HOME"', 'echo "\\`pwd\\`"', 'echo "\\""', 'echo "\\\\"', 'echo "a\\\nb"'):
+        assert shell_words.expands(command), command
+    assert shell_words.expands("grep a\\|b x")  # unquoted backslash: unchanged
 
 
 def test_expands_is_quote_aware_and_fails_closed():

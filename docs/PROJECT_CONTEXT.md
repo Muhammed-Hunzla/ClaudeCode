@@ -2,10 +2,12 @@
 
 The design decision is [ADR 0001](decisions/0001-project-owned-context.md).
 `packages/project_context` owns storage, identity, ingestion, structured knowledge,
-retrieval, routing, connectors and optional processing. `scripts/install-environment.py`
+retrieval and routing. `scripts/install-environment.py`
 installs owned integration entries for both supported clients without replacing
-unrelated user settings. `config/environment-capabilities.json` inventories shared
-rules and client adaptations.
+unrelated user settings. `config/environment-capabilities.json` inventories client
+adaptations; its rule, skill and template entries are generated from the files on disk
+(`capability_manifest()` in the installer), so only hooks, MCP, plugins, the command, the
+agent and overrides are written by hand. `setup.sh` is a thin wrapper around the installer.
 
 ## Setup and enrollment
 
@@ -19,6 +21,16 @@ Never manufacture a trust hash or make the diagnostic bypass persistent.
 `project-context import-history UUID` imports discoverable matching Claude Code and
 Codex transcripts. Unknown project chats need explicit resolution. A fresh known
 workspace is enrolled by the native adapter; ambiguous projectless chats ask once.
+A container is never auto-enrolled (ADR 0014): a folder that is not a git work-tree root and
+holds a git repository up to two levels below it, or HOME, `~/Documents`, `~/Desktop`,
+`~/Downloads` or a filesystem root. Its chats stay projectless; `register` still works but
+warns. A chat bound to a project moves to a registered project nested inside it when its
+session folder (the hook `cwd`) is there, and back when the folder returns to the outer
+project; a write target or a path in a command never moves a chat. `project-context retire UUID` previews retiring a project (for example a
+registered container); with `--yes` (user only) it backs up the store, moves
+`.project-memory` to `_to_delete/project-memory-retired-<time>` in the root (never deleted)
+and removes the project's registry row and session bindings. Registering the same root again
+later creates a fresh project.
 Only available public transcript content is captured, never hidden reasoning.
 Lifecycle hooks capture prompt, tool and completed assistant evidence. This is not
 screen recording or token-by-token assistant stream archiving.
@@ -38,7 +50,10 @@ project-context doctor [UUID] [--check NAME] [--no-network] [--repair]
 project-context selftest
 project-context space new acme --name Acme
 project-context space list
+project-context space refresh
 project-context forget UUID TARGET [--yes]
+project-context slim UUID [--yes]
+project-context retire UUID [--yes]
 project-context rules-budget
 project-context search UUID 'header decision'
 project-context fetch UUID 'evidence-id-1,evidence-id-2'
@@ -49,7 +64,8 @@ project-context restore /path/to/snapshot /new/project/.project-memory
 ```
 
 Restore refuses to overwrite a directory. Project identity cannot be silently copied
-to a second live root. After a deliberate move, register the new path. Worktrees
+to a second live root. After a deliberate move, register the new path (moving a repo into a
+company folder: see Spaces and walls). Worktrees
 share the main checkout store. Branch metadata is retained when supplied by sources.
 Backups are local; they do not protect against loss of the entire disk.
 
@@ -78,13 +94,12 @@ The main router stays bounded by linking to record/entity catalogs. Graph refres
 its source revision and upstream fingerprints. Failed map jobs remain pending for the next completed turn or explicit refresh.
 No dashboard opens automatically. Map staleness never blocks capture.
 
-## Sources and processing
+## Sources
 
 `project-context import-export UUID /selected/export.json --source selected-scope`
 accepts normalized message objects (`id`, `text`/`body`, optional source status).
 Selection is explicit. Live Slack/Teams/Granola accounts are not connected by setup.
-`connectors.SourceAdapter` and `sync_source` are the common extension boundary;
-platform-specific unattended sync is not claimed until a real account is tested.
+Importing is the only way sources enter; no live connector framework exists.
 
 Structured decisions, requirements, findings, tasks, issues and outcomes carry
 source event IDs and status. People use source identity IDs, not display-name merging.
@@ -126,9 +141,6 @@ completed batches and unqueued events. `errors` counts expired leases; invalid
 submissions return a validation error and leave the batch pending. Unqueued sources
 are classified incrementally, so pending chunks alone are not the whole archive.
 
-The optional standalone provider API remains separate and disabled. Its
-`processing.configure_processing` and `process_pending` require explicit provider
-selection and budgets; there is no configured standalone provider implementation.
 
 Historical text and common secret patterns are redacted before storage. Pattern
 redaction is not a guarantee that arbitrary secrets are detectable: never deliberately
@@ -219,18 +231,103 @@ an unrelated repository is skipped with a visible message. Output and the displa
 are redacted. Policy and the `TEST-CHANGE:` / `BLOCKED:` lines live in
 `home/rules/verification.md`; installer security settings are in the Phase A spec.
 
+### Design gate
+
+UI changes need a user-approved design and a rendered check (ADR 0013; policy in
+`home/rules/premium-design.md`). A screen file is a `.tsx .jsx .vue .svelte .astro .html .css
+.scss .sass .less` file or a `tailwind.config.*` / `postcss.config.*`, outside `node_modules`,
+`dist`, `build`, `.next`, `coverage`, test folders, `.project-memory` and `.superpowers`, and not a
+`*.test.*`, `*.spec.*` or `*.stories.*` file.
+
+- **Before the first screen-file write of a session** (PreToolUse, after the reuse gate), the
+  write is denied until `project-context design-preflight PROJECT JSON` records, for the
+  project that owns the file (from its path; a file outside every registered project is not
+  gated), `client`, `session_id`, `design_reference` (what UI/UX Pro Max recommended, 20+
+  characters) and a `decision`: `{"kind": "user_choice", "options": [2-5], "chosen": ...,
+  "user_quote": ...}` or `{"kind": "user_spec", "user_quote": ...}`. The denial tells the
+  assistant to ask the user and end its turn; the quote must come from the user's reply, typed
+  in this session after the gate first blocked (3+ words, or the whole reply for a choice), as
+  captured by the prompt hook; the original request, prompts recorded through
+  `prepare`/`record`, subagent hand-backs and task notifications do not count. A `user_choice`
+  quote must name the chosen option (its text, or its label such as `B` when the options are
+  labelled `A) ...`). The first allowed write echoes the recorded decision and quote. The
+  receipt lasts for the session; a subagent may keep its own (`agent_id`) or inherits the
+  session's. Shell writes count only for operands of known writers (redirects, `sed -i`,
+  `tee`, copy/move/link destinations, `dd of=`, `--write`/`--fix` formatters, files in a patch
+  for `git apply`/`patch`, interpreter code that opens a file for writing); a screen file a
+  command only reads does not trigger the gate.
+- **At Stop** (after the verify gate), a turn that changed screen files without a design
+  receipt is sent back with the design steps (only `BLOCKED:` waives it). Then it is sent back
+  unless `project-context visual-proof PROJECT JSON` recorded `screenshots`
+  (`[{"path": ..., "width": ...}]`, one width <= 430 and one >= 1024; existing PNG/JPEG/WebP
+  files over 1 KB, newer than the last screen change, distinct) after that change, or the final
+  message has a `NOT CHECKED VISUALLY: <reason>` or `BLOCKED:` line. Screen writes into another
+  project this turn need that project's visual proof as well. Design and visual send-backs
+  share one cap of 3 per turn.
+
 ### Spaces and walls
 
-Why spaces are walled this way is in ADR 0008; the state-store lock and pinning are in ADR 0010.
+Why spaces are walled this way is in ADR 0008; the state-store lock and pinning are in ADR 0010;
+company folders in the repos folder, per-repo personal notes and company-wide memory are ADR 0015.
 
-- Layout: `~/Work/<Company>/` with a `.company` TOML marker (`id`, `name`) is a company space;
-  personal notes and people live in `~/Work/Personal/`. Each space has `people/`, `notes/` and
-  `notes/daily/`.
+- Layout: `<work root>/<Company>/` with a `.company` TOML marker (`id`, `name`) is a company
+  space, and that company's repos sit inside it; it has shared `people/`, `notes/` and
+  `notes/daily/`. Every folder outside a company is personal, including repos directly in the
+  work root. The personal space has no folder (none is created or needed): each personal repo
+  keeps its people files, notes and daily notes in its own git-ignored `.project-memory/`
+  (`people/`, `notes/`, `notes/daily/`), read by that repo only. An old `Personal` folder stays
+  walled from company sessions; doctor's `legacy_personal` check says when it still holds
+  people or notes files (it moves nothing).
 - Work root: `PROJECT_CONTEXT_WORK_ROOT`, else `work_root` in `~/.project-context/config.toml`,
-  else `~/Work`.
+  else `~/Work`. A repos folder works as the work root (for example
+  `work_root = "~/Documents/GitHub"`): company folders and personal repos side by side. The work
+  root itself is refused by the CLI and never enrolled.
 - Commands: `project-context space new <id> [--name NAME]` creates `<work root>/<name or id>`
   and has the installer write its walls; only the user runs it (the command guard denies it to
-  agents, like `forget --yes`). `project-context space list` shows the spaces.
+  agents, like `forget --yes`); `space new personal` creates nothing. `project-context space
+  list` shows the spaces (personal without a root folder). `project-context space refresh`
+  regenerates every company's walls; `register` and `retire --yes` of a personal root run it
+  too and report `walls` in their output.
+- Walls: a company's generated Claude deny rules (its `.claude/settings.json` and cabinet) and
+  Codex permission profile name every other space and every personal location: each direct
+  child of the work root that is not a company folder (files and folders) and each registered
+  personal repo outside the work root. A legacy `<work root>/Personal` is named only when it
+  exists. Doctor's `wall_settings` check reports stale walls (a repo cloned or auto-enrolled
+  after the last regeneration) and says when a company runs on Codex's workspace-write
+  fallback, which cannot deny reads (there only the hook wall guard stops them).
+- Company-wide memory: in a company space (the session's pin; for the CLI and MCP, their
+  folder's space) per-prompt pointers, `search` and `fetch` also read the other registered
+  repos inside the same company folder: read-only, current schema only, at most 10 (the most
+  recently written), a busy store skipped after 50 ms with a notice. All siblings' items form
+  one list weighted below local memory, so local results win ties, and at most 2 of the 5
+  pointers come from siblings. Sibling pointers start with `[<repo name>]` and use
+  `fetch:<project id>:<id>`, which `fetch` reads from that sibling only (ids a fetched sibling
+  record cites are qualified too); any other project id is refused. Personal repos and other companies are never read. Writes stay per repo.
+- Moving a repo into a company: `project-context space new <id> --name "<Company>"`, move the
+  repo folder into the company folder, then `project-context register <new path>` from there.
+  The store moves with the repo and keeps its project id, so the registry row and every chat
+  binding follow the new root and no memory is lost. Start a new chat in the new folder (an
+  open chat stays pinned to its old space). Personal people files and notes in the repo's
+  `.project-memory/people` and `notes` must move out first: `register` refuses while they
+  hold files and prints the exact command, `mkdir -p ~/_personal-notes-moved/<repo>-<time>
+  && mv <repo>/.project-memory/people <repo>/.project-memory/notes
+  ~/_personal-notes-moved/<repo>-<time>/` (outside the work root). Doctor's
+  `company_personal_notes` check flags any company repo still holding them.
+- Shared environment: the repository the main Claude folder links into (`~/.claude/rules`,
+  `skills`, `hooks`, `CLAUDE.md` point at `<repo>/home/...`) is shared tooling, not a personal
+  project. Company sessions may read and run its `home`, `scripts`, `packages`, `config`,
+  `templates`, `docs`, `setup.sh`, `README.md` and `AGENTS.md` (never write them); its other
+  entries (`.project-memory`, `reports`, `_to_delete` ...) stay walled like any personal
+  location. An interpreter's script inside shared tooling (`python3 ~/.claude/skills/x/run.py`)
+  counts as run, not written; its other arguments are still checked as possible writes.
+- Store writes: the command guard denies a shell write to a project-context database (a
+  `.project-memory` store, the registry, the state store). Read-only `sqlite3` stays allowed:
+  SELECT-only SQL (with `-readonly`, any SQL except file-writing statements such as VACUUM
+  INTO) and read-only dot commands (`.tables`, `.schema`, `.dump` ...; never `.backup`,
+  `.output`, `.shell` and the like, `-readonly` or not). An interpreter naming a store in the
+  same pipeline needs a `file:<store>?mode=ro` URI. The MCP `resolve_project` tool moves a
+  chat's binding only when the named root is its own folder; the CLI's `resolve` never binds
+  (use `project-context bind`).
 - Cabinets: `~/.claude-spaces/<id>` and `~/.codex-spaces/<id>`, selected by the folder's direnv
   `.envrc` (`direnv allow` once per folder). A company session whose active client folder
   (`CLAUDE_CONFIG_DIR` / `CODEX_HOME`) is not that space's cabinet gets a notice at SessionStart
@@ -278,10 +375,16 @@ Why the Stop record check blocks once is in ADR 0009.
 
 - Resume note: `.project-memory/resume/<branch>.md` (git-ignored; last five versions kept).
   Headings: `Goal`, `Done`, `In flight`, `Next step`, `Exact commands`, `Open questions`.
+  A session in a linked git worktree edits the copy inside its own worktree (seeded from the
+  main checkout's note); the hook copies each save back to the main checkout's note, so the
+  session never needs to write outside its worktree. The worktree copy is kept out of git
+  through the repository's `info/exclude`, never a tracked file.
 - Start card: at most 2,000 characters; its content depends on the start source.
 - Stop record check: after source changes, update the resume note; when verification passed,
   also add a `- [area]` line to `CHANGELOG.md`. A missing record sends the turn back once.
-- Daily note: `<space>/notes/daily/YYYY-MM-DD.md`, regenerated from the turn log.
+- Daily note: `<company>/notes/daily/YYYY-MM-DD.md` (all of that company's repos), or a personal
+  repo's own `.project-memory/notes/daily/YYYY-MM-DD.md` (that repo only), regenerated from the
+  turn log.
 
 ### Context pointers
 
@@ -291,7 +394,9 @@ acknowledgements and slash commands get none, and nothing is injected below the 
 An item must cover at least 0.3 of the prompt's distinct terms, and so must the best item. These
 0.3 thresholds are provisional: they were set on synthetic probes, not labelled real prompts,
 and `packages/project_context/tools/tune_context_gate.py` re-measures them. Sources are memory
-records, repo docs split by heading, the active space's people files (`<space>/people/*.md`
+records (in a company repo, also the memory of its sibling repos, labelled `[<repo name>]`),
+repo docs split by heading, people files (`<company>/people/*.md`, or a personal repo's own
+`.project-memory/people/*.md`
 with a `Scope:` line), and the Understand Anything code graph when
 `.ua/knowledge-graph.json` exists (built and refreshed by the session's AI in auto mode; see Code map auto mode). People files are indexed only
 into projects of their own space and pass the same wall, file-safety (no symlinks, secrets or
@@ -310,10 +415,13 @@ Every code project (at least 5 source files) keeps an Understand Anything code m
 in both clients. The start card (`code_graph.auto_mode`) adds one line when work is due: no map
 yet → build it once with `/understand --auto-update`; a map with auto mode off → turn it on; a
 folder without git → ask the user before `git init`, because updates are found through commits.
-After a commit (`git commit`, `merge`, `cherry-pick`, `rebase`), Claude Code's Understand
-Anything plugin asks for an incremental refresh; for Codex the PostToolUse hook
-(`code_graph.commit_nudge`) and a stale map at session start point to the same updater,
-`~/.understand-anything-plugin/hooks/auto-update-prompt.md`. Builds and refreshes use the
+After a commit (`git commit`, `merge`, `cherry-pick`, `rebase`), the PostToolUse hook
+(`code_graph.commit_nudge`) and a stale map at session start point to the updater,
+`~/.understand-anything-plugin/hooks/auto-update-prompt.md`, in both clients. The one exception:
+when the native Claude Code Understand Anything plugin is installed (its plugin cache holds
+skills; `space_layout.native_claude_plugin`, the same check the installer uses), its own hooks
+ask for the refresh in Claude Code, so the engine stays quiet there. The installer does not
+install native plugins; see the README for the optional `claude plugin install` commands. Builds and refreshes use the
 session's own AI and cost tokens; the hooks themselves only print instructions.
 
 ### Memory quality
@@ -335,6 +443,21 @@ name) from delivered-context receipts. People files
 (`<space>/people/*.md`) are sources, not store data: forgetting a person purges only the
 derived rows in that project, and the file is indexed again on the next refresh. Edit or
 delete the file itself to remove it for good.
+
+**Tool events and injected context.** A tool call is stored as a short summary, never whole
+file contents or full output: write tools (Edit, Write, MultiEdit, NotebookEdit, apply_patch)
+keep only their changed paths; other tools keep the tool name, the paths they named, the shell
+command, the exit status or error flag and the first 2,000 bytes of the result (redacted before
+the cut). Tool events are never extracted into facts. Injected context (hook lookups, session
+cards and Codex's `# AGENTS.md instructions` and environment blocks) is stored for provenance but
+never extracted, never indexed for search and never shown as a pointer.
+`project-context slim UUID` previews how much an older store would shrink; with `--yes` it takes
+a snapshot under `.project-memory/backups/` first (and refuses if that fails), rewrites
+oversized old tool bodies to the same summaries, drops injected context from the search index,
+then runs VACUUM and truncates the WAL. Event ids, revisions, metadata and every fact's evidence
+ids are kept. It refuses while another session is writing (close or idle the assistant
+sessions and retry), and a second run finds nothing to do. The snapshot keeps the full old
+bodies until you remove it.
 
 **Links between facts (ADR 0011).** Each memory batch from `claim_extraction` offers up to 6
 current facts as `link_candidates` (found by the lookup's own keyword ranking on the batch's most
@@ -373,10 +496,12 @@ Codex `hooks.json`.
 The checks are `hooks_registered`, `codex_hook_trust`, `hook_commands_executable`,
 `mcp_reachable`, `memory_map_freshness`, `code_graph_freshness`, `rule_budget`,
 `quarantined_secrets`, `wall_settings`, `cabinets`, `extraction_backlog`, `records_index`,
-`checksums`, `launch_agent` and `daily_run_overdue`. `mcp_reachable` and `launch_agent` start
+`container_roots`, `checksums`, `launch_agent` and `daily_run_overdue`. `mcp_reachable` and `launch_agent` start
 processes, so `--no-network` (and SessionStart) skips them. `daily_run_overdue` judges offline,
 from saved state, whether the LaunchAgent's last full run is more than 48 hours old.
-`records_index` compares each store's search index with its records.
+`records_index` compares each store's search index with its records. `container_roots` flags
+a registered root that is a container (ADR 0014; registered projects below it count too) and
+advises `project-context retire <id>`.
 
 Results report counts, names and booleans only, never a configuration value, and store checks
 count problems without naming another space's projects. File paths of the user's own items
@@ -402,6 +527,9 @@ item. `doctor --check checksums` and `./setup.sh --check` classify drift as `mis
 (the file holds none of the installer's entries) or `unreadable`. `source-changed` is
 informational, because `home/` is the live source; every other class fails the check. An
 install made before the manifest existed gets a note to re-run `./setup.sh`.
+Owned links whose source is gone (a skill removed from this repository) are moved aside to
+`~/.project-context-backups/<stamp>/` on the next install and listed by `--check` and
+`--dry-run`; dangling links the installer does not own are never touched.
 
 `project-context selftest` builds a throwaway HOME, work root, registry and client folders in a
 fresh system temp folder (removed afterwards, also on failure or Ctrl-C), stubs `launchctl`,

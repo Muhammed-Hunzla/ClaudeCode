@@ -11,8 +11,5 @@
 
 ## Context budget
 - Long output (logs, test runs, wide searches) goes to a file or a subagent; read only what you need.
-- Query the code graph (`/understand-chat`, `.ua/`) before a repository-wide search.
+- Code maps (Understand Anything) run in auto mode in every code project: follow the session card (build once with `/understand --auto-update`, Codex: the `$understand` skill; refresh after commits; ask before `git init`). Query the code graph (`/understand-chat`, `.ua/`) before a repository-wide search; it is an index, so verify in source.
 - Start a fresh session after two failed attempts at the same fix or on a task switch; update the resume note first.
-
-## Report format
-End substantial work with these headings (omit empty ones): **Done** · **Proof** (commands, results, screenshots) · **Not verified** · **Needs you** · **Next**.

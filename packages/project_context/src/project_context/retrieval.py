@@ -13,12 +13,12 @@ from pathlib import Path
 from typing import Any
 
 from . import spaces
-from .ingest import keyed, marker_safe_cut, redact_secrets
+from .ingest import keyed, keyed_pair, marker_safe_cut, redact_secrets
 from .knowledge import CONDENSED_SUBJECT, CURRENT, STATUS_CURRENT
 from .models import (
-    INJECTED_CONTEXT_PREFIXES,
     LEVEL_RANK,
     LOOKUP_START,
+    NOT_EVIDENCE_PREFIXES,
     PROMPT_SOURCE_PREFIX,
     STOP_CONTINUATIONS,
     is_continuation,
@@ -48,6 +48,7 @@ def budget_packet(
             "records",
             "truncated",
             "original_chars",
+            "project",  # a company sibling's rows name their repo
         }
         candidate = {
             key: value
@@ -235,7 +236,7 @@ def coverage(terms: list[str], text: str) -> float:
     """Share of ALL distinct query terms present in text (query_terms keeps at most 40).
 
     The share is not capped at a few terms: a cap let any long prompt reach 1.0 from six
-    incidental words (measured on 331 real prompts, Task 49), so the gate never rejected one.
+    incidental words (measured on 331 real prompts), so the gate never rejected one.
 
     Both sides use `_fold`, so `render_header` matches "render header" and `café` matches `cafe`,
     as the FTS5 index does. A multi-part term (`a_b`) must appear as adjacent words, as the
@@ -277,7 +278,7 @@ def render_pointers(project_id: str, status: str, pointers: list[Pointer]) -> st
     return "".join(lines)
 
 
-# Gating thresholds are configurable constants; Task 49 tunes them on real prompts.
+# Gating thresholds are configurable constants; tuned on real prompts.
 MIN_PROMPT_CHARS = 25
 ACKNOWLEDGEMENTS = frozenset(
     {
@@ -379,10 +380,10 @@ LATEST_REVISION = (
     "AND newer.revision>e.revision)"
 )
 NOT_QUARANTINED = "e.quarantined=0"
-# Hook-injected text and Stop-hook continuation reasons (Codex replays a Stop reason as a
+# Hook- and host-injected text and Stop-hook continuation reasons (Codex replays a Stop reason as a
 # prompt), read as models.is_injected_context / is_continuation read them (leading whitespace
 # ignored, exact case-sensitive prefix); bind NOT_MEMORY_PREFIXES in order.
-NOT_MEMORY_PREFIXES = (*INJECTED_CONTEXT_PREFIXES, *STOP_CONTINUATIONS)
+NOT_MEMORY_PREFIXES = (*NOT_EVIDENCE_PREFIXES, *STOP_CONTINUATIONS)
 NOT_INJECTED = " AND ".join(
     f"substr(LTRIM(e.body,char(32,9,10,11,12,13)),1,{len(prefix)})<>?"
     for prefix in NOT_MEMORY_PREFIXES
@@ -427,15 +428,8 @@ def stale_evidence(db: sqlite3.Connection, candidates: set[str]) -> set[str]:
     }
 
 
-def search_context(
-    engine: Any,
-    project_id: str,
-    query: str,
-    filters: dict[str, Any] | None = None,
-    budget_tokens: int = 2000,
-) -> dict[str, Any]:
-    filters = filters or {}
-    allowed = {
+SEARCH_FILTERS = frozenset(
+    {
         "branch",
         "source",
         "session_id",
@@ -446,97 +440,144 @@ def search_context(
         "exclude_user_body",
         "memory_only",  # the per-prompt memory filter (memory_events), as the fallback uses
     }
-    if set(filters) - allowed:
+)
+# Filters that name this repo's own items or session: with one, siblings are not searched.
+LOCAL_ONLY_FILTERS = frozenset({"session_id", "event_ids"})
+# Filters that mean nothing in another repo (its branches and event ids are its own).
+SIBLING_DROPPED_FILTERS = frozenset({"branch", "exclude_event_ids"})
+
+
+def search_context(
+    engine: Any,
+    project_id: str,
+    query: str,
+    filters: dict[str, Any] | None = None,
+    budget_tokens: int = 2000,
+) -> dict[str, Any]:
+    """Bounded evidence for a query; a company repo's search also reads its siblings.
+
+    Sibling rows (company_siblings, read-only) carry `project` (the repo's name) and a
+    qualified `event_id` (`<project id>:<event id>`) that fetch_evidence accepts; they are
+    ranked with this repo's rows by the same order. Skipped siblings are listed in `notices`.
+    """
+    filters = filters or {}
+    if set(filters) - SEARCH_FILTERS:
         raise ValueError("Unknown search filter")
     tokens = query_terms(query)
     with engine.connect(project_id) as db:
         db.execute("BEGIN")
         revision = int(db.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()[0])
-        if not tokens:
-            return dict(budget_packet([], budget_tokens), project_revision=revision)
-        # The read-only fallback can meet a store that never reached v4 (no valid_to, no
-        # quarantined). Adapt to its columns, read once per connection: no v3 event can
-        # be quarantined, and a v3 record is current unless its status closed it.
-        has_valid_to = "valid_to" in _columns(db, "records")
-        has_quarantine = "quarantined" in _columns(db, "events")
-        current = CURRENT if has_valid_to else STATUS_CURRENT
-        expression = fts_expression(tokens)
-        record_clauses = ["(title LIKE ? OR body LIKE ?)" for _ in tokens]
-        record_params = ["%" + token + "%" for token in tokens for _ in range(2)]
-        status_clause = "" if filters.get("include_history") else " AND " + current
-        records = [
-            dict(row)
-            for row in db.execute(
-                "SELECT * FROM records WHERE ("
-                + " OR ".join(record_clauses)
-                + ")"
-                + status_clause
-                + " LIMIT 50",
-                record_params,
+        evidence = _search_store(db, tokens, filters)
+    notices: list[str] = []
+    if tokens and not set(filters) & LOCAL_ONLY_FILTERS:
+        siblings, notices = company_siblings(engine, project_id, getattr(engine, "space", None))
+        kept = {k: v for k, v in filters.items() if k not in SIBLING_DROPPED_FILTERS}
+        for project, rows in sibling_reads(
+            siblings, lambda db: _search_store(db, tokens, kept), notices
+        ):
+            for row in rows:
+                qualify_row(project, row)
+                for record in row.get("records", []):
+                    qualify_row(project, record, label=False)
+            evidence.extend(rows)
+        evidence.sort(key=lambda row: row["_order"])
+    for row in evidence:
+        row.pop("_order", None)
+    packet = dict(budget_packet(evidence, budget_tokens), project_revision=revision)
+    if notices:
+        packet["notices"] = notices
+    return packet
+
+
+def _search_store(
+    db: sqlite3.Connection, tokens: list[str], filters: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """One store's matching evidence rows, best first; each carries its sort key `_order`."""
+    if not tokens:
+        return []
+    # The read-only fallback can meet a store that never reached v4 (no valid_to, no
+    # quarantined). Adapt to its columns, read once per connection: no v3 event can
+    # be quarantined, and a v3 record is current unless its status closed it.
+    has_valid_to = "valid_to" in _columns(db, "records")
+    has_quarantine = "quarantined" in _columns(db, "events")
+    current = CURRENT if has_valid_to else STATUS_CURRENT
+    expression = fts_expression(tokens)
+    record_clauses = ["(title LIKE ? OR body LIKE ?)" for _ in tokens]
+    record_params = ["%" + token + "%" for token in tokens for _ in range(2)]
+    status_clause = "" if filters.get("include_history") else " AND " + current
+    records = [
+        dict(row)
+        for row in db.execute(
+            "SELECT * FROM records WHERE ("
+            + " OR ".join(record_clauses)
+            + ")"
+            + status_clause
+            + " LIMIT 50",
+            record_params,
+        )
+    ]
+    linked: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        for event_id in json.loads(record["source_event_ids"]):
+            linked.setdefault(event_id, []).append(
+                {key: record[key] for key in ("record_id", "kind", "title", "status")}
             )
-        ]
-        linked: dict[str, list[dict[str, Any]]] = {}
-        for record in records:
-            for event_id in json.loads(record["source_event_ids"]):
-                linked.setdefault(event_id, []).append(
-                    {key: record[key] for key in ("record_id", "kind", "title", "status")}
-                )
-        clauses = [
-            "(e.event_id IN (SELECT event_id FROM events_fts WHERE events_fts MATCH ?)"
-            + (" OR e.event_id IN (" + ",".join("?" for _ in linked) + ")" if linked else "")
-            + ")",
-        ]
-        if has_quarantine:
-            # Quarantined events are never searchable, even when a record cites them.
-            clauses.append(NOT_QUARANTINED)
-        params: list[Any] = [expression, *linked]
-        for key in ("source", "session_id", "role"):
-            if key in filters:
-                clauses.append(f"e.{key}=?")
-                params.append(filters[key])
-        if "exclude_user_body" in filters:
-            clauses.append("(e.role!='user' OR e.body!=?)")
-            params.append(filters["exclude_user_body"])
-        if filters.get("memory_only"):
-            memory, memory_params = memory_events()
-            clauses.append(memory)
-            params.extend(memory_params)
-        if "branch" in filters:
-            clauses.append("(e.branch=? OR e.branch IS NULL)")
-            params.append(filters["branch"])
-        if "event_ids" in filters:
-            ids = filters["event_ids"]
-            if not ids:
-                return dict(budget_packet([], budget_tokens), project_revision=revision)
-            clauses.append("e.event_id IN (" + ",".join("?" for _ in ids) + ")")
-            params.extend(ids)
-        for event_id in filters.get("exclude_event_ids", []):
-            clauses.append("e.event_id!=?")
-            params.append(event_id)
-        if not filters.get("include_history"):
-            clauses.append(LATEST_REVISION)
-        rows = db.execute(
-            "SELECT e.* FROM events e WHERE "
-            + " AND ".join(clauses)
-            + " ORDER BY e.captured_at DESC LIMIT 500",
-            params,
-        ).fetchall()
-        if rows and has_valid_to and not filters.get("include_history"):
-            stale = stale_evidence(db, {row["event_id"] for row in rows})
-            rows = [row for row in rows if row["event_id"] not in stale]
-        scores = {}
-        snippets = {}
-        if rows:
-            ids = [row["event_id"] for row in rows]
-            ranked = list(
-                db.execute(
-                    "SELECT event_id,bm25(events_fts),snippet(events_fts,1,'','',' … ',64) FROM events_fts WHERE events_fts MATCH ? "
-                    "AND event_id IN (" + ",".join("?" for _ in ids) + ")",
-                    [expression, *ids],
-                )
+    clauses = [
+        "(e.event_id IN (SELECT event_id FROM events_fts WHERE events_fts MATCH ?)"
+        + (" OR e.event_id IN (" + ",".join("?" for _ in linked) + ")" if linked else "")
+        + ")",
+    ]
+    if has_quarantine:
+        # Quarantined events are never searchable, even when a record cites them.
+        clauses.append(NOT_QUARANTINED)
+    params: list[Any] = [expression, *linked]
+    for key in ("source", "session_id", "role"):
+        if key in filters:
+            clauses.append(f"e.{key}=?")
+            params.append(filters[key])
+    if "exclude_user_body" in filters:
+        clauses.append("(e.role!='user' OR e.body!=?)")
+        params.append(filters["exclude_user_body"])
+    if filters.get("memory_only"):
+        memory, memory_params = memory_events()
+        clauses.append(memory)
+        params.extend(memory_params)
+    if "branch" in filters:
+        clauses.append("(e.branch=? OR e.branch IS NULL)")
+        params.append(filters["branch"])
+    if "event_ids" in filters:
+        ids = filters["event_ids"]
+        if not ids:
+            return []
+        clauses.append("e.event_id IN (" + ",".join("?" for _ in ids) + ")")
+        params.extend(ids)
+    for event_id in filters.get("exclude_event_ids", []):
+        clauses.append("e.event_id!=?")
+        params.append(event_id)
+    if not filters.get("include_history"):
+        clauses.append(LATEST_REVISION)
+    rows = db.execute(
+        "SELECT e.* FROM events e WHERE "
+        + " AND ".join(clauses)
+        + " ORDER BY e.captured_at DESC LIMIT 500",
+        params,
+    ).fetchall()
+    if rows and has_valid_to and not filters.get("include_history"):
+        stale = stale_evidence(db, {row["event_id"] for row in rows})
+        rows = [row for row in rows if row["event_id"] not in stale]
+    scores = {}
+    snippets = {}
+    if rows:
+        ids = [row["event_id"] for row in rows]
+        ranked = list(
+            db.execute(
+                "SELECT event_id,bm25(events_fts),snippet(events_fts,1,'','',' … ',64) FROM events_fts WHERE events_fts MATCH ? "
+                "AND event_id IN (" + ",".join("?" for _ in ids) + ")",
+                [expression, *ids],
             )
-            scores = {row[0]: row[1] for row in ranked}
-            snippets = {row[0]: row[2] for row in ranked}
+        )
+        scores = {row[0]: row[1] for row in ranked}
+        snippets = {row[0]: row[2] for row in ranked}
     evidence = [dict(row) for row in rows]
     for row in evidence:
         if row["event_id"] in linked:
@@ -549,8 +590,7 @@ def search_context(
             )[:2]
             for record in row["records"]:
                 record["title"] = record["title"][:96]
-    evidence.sort(
-        key=lambda row: (
+        row["_order"] = (
             not bool(row.get("records")),
             min(
                 (LEVEL_RANK.get(r["status"], len(LEVEL_RANK)) for r in row.get("records", [])),
@@ -561,13 +601,13 @@ def search_context(
             scores.get(row["event_id"], 0) / math.sqrt(max(1, len(row["body"].split()))),
             len(row["body"].encode()),
         )
-    )
+    evidence.sort(key=lambda row: row["_order"])
     for row in evidence:
         if len(row["body"]) > 700:
             row["original_chars"] = len(row["body"])
             row["body"] = snippets.get(row["event_id"], row["body"][:700])
             row["truncated"] = True
-    return dict(budget_packet(evidence, budget_tokens), project_revision=revision)
+    return evidence
 
 
 def fetch_evidence(
@@ -578,30 +618,62 @@ def fetch_evidence(
     Space walls hold through engine.connect: a project outside the engine's active space is
     unknown, and an id from another project's store matches nothing here. Quarantined events
     and closed records (knowledge.CURRENT) are never returned; a forgotten id no longer exists.
+    A qualified id `<project id>:<id>` (a company sibling's pointer) is read from that
+    sibling's store, read-only. A project that is not a sibling in this repo's company is
+    refused as an unknown project, whatever space it is in.
     """
     if len(event_ids) > 100:
         raise ValueError("Fetch at most 100 evidence IDs")
-    rows: list[dict[str, Any]] = []
+    local: list[str] = []
+    remote: dict[str, list[str]] = {}
+    for item in dict.fromkeys(event_ids):
+        owner, _, inner = item.rpartition(QUALIFIER)
+        if not owner or owner == project_id:
+            local.append(inner)
+        else:
+            remote.setdefault(owner, []).append(inner)
     with engine.connect(project_id) as db:
-        for item_id in dict.fromkeys(event_ids):
-            # P3 Task 25: quarantined events are never fetchable.
+        rows = _fetch_rows(db, local)
+    notices: list[str] = []
+    if remote:
+        siblings, _ = company_siblings(
+            engine, project_id, getattr(engine, "space", None), capped=False
+        )
+        known = {project["project_id"]: project for project in siblings}
+        if set(remote) - set(known):
+            raise ValueError("Unknown project ID")
+        for owner, ids in remote.items():
+            read = functools.partial(_fetch_rows, ids=ids)
+            for project, found in sibling_reads([known[owner]], read, notices):
+                for row in found:
+                    qualify_row(project, row)
+                rows.extend(found)
+    packet = budget_packet(rows, budget_tokens, compact=False)
+    if notices:
+        packet["notices"] = notices
+    return packet
+
+
+def _fetch_rows(db: sqlite3.Connection, ids: list[str]) -> list[dict[str, Any]]:
+    """Events, else current records, by id from one store; stale evidence left out."""
+    rows: list[dict[str, Any]] = []
+    for item_id in ids:
+        # Quarantined events are never fetchable.
+        row = db.execute(
+            "SELECT * FROM events e WHERE e.event_id=? AND " + NOT_QUARANTINED, (item_id,)
+        ).fetchone()
+        if row is None:
             row = db.execute(
-                "SELECT * FROM events e WHERE e.event_id=? AND " + NOT_QUARANTINED, (item_id,)
+                "SELECT record_id,kind,title,body,status,source_event_ids,created_at "
+                "FROM records WHERE record_id=? AND " + CURRENT,
+                (item_id,),
             ).fetchone()
-            if row is None:
-                row = db.execute(
-                    "SELECT record_id,kind,title,body,status,source_event_ids,created_at "
-                    "FROM records WHERE record_id=? AND " + CURRENT,
-                    (item_id,),
-                ).fetchone()
-            if row is not None:
-                rows.append(dict(row))
-        # The ranking rule: an event cited only by closed records is hidden with them. An
-        # older revision fetched by ID stays available (it is redacted, not quarantined).
-        stale = stale_evidence(db, {row["event_id"] for row in rows if "event_id" in row})
-    return budget_packet(
-        [row for row in rows if row.get("event_id") not in stale], budget_tokens, compact=False
-    )
+        if row is not None:
+            rows.append(dict(row))
+    # The ranking rule: an event cited only by closed records is hidden with them. An
+    # older revision fetched by ID stays available (it is redacted, not quarantined).
+    stale = stale_evidence(db, {row["event_id"] for row in rows if "event_id" in row})
+    return [row for row in rows if row.get("event_id") not in stale]
 
 
 def read_only_search(
@@ -673,6 +745,131 @@ def current_space(cwd: str | None = None) -> Any:
     return spaces.space_for_path(Path(base))
 
 
+# Company-wide memory (ADR 0015): a company repo's lookups also read the other registered
+# repos of the same company folder, read-only and bounded. Never personal, never another
+# company: the members come from space_projects, the same rule as the walls.
+MAX_SIBLINGS = 10  # the most recently active siblings searched per lookup
+MAX_SIBLING_POINTERS = 2  # of the POINTER_LIMIT pointers per prompt
+SIBLING_WEIGHT = 0.5  # the one merged sibling list's weight in the fusion (a local list: 1)
+SIBLING_TIMEOUT = 0.05  # seconds a sibling read waits for a locked store before skipping it
+QUALIFIER = ":"  # `<sibling project id>:<event or record id>`: unambiguous across stores
+
+
+def company_siblings(
+    engine: Any, project_id: str, space: Any, capped: bool = True
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """(the other registered repos of project_id's company, notices).
+
+    Empty unless `space` is a company (not sealed) that owns project_id. Most recently
+    active first (the store's last write), then by root, and cut to MAX_SIBLINGS when
+    `capped` (a notice counts the rest; fetch checks every member). Missing folders are left
+    out. Read-only: nothing is opened here (the store files are only stat'ed).
+    """
+    from .identity import Identity
+
+    if space is None or space.kind != "company" or sealed(space):
+        return [], []
+    everything = Identity.projects(engine)
+    members = space_projects(engine, space, everything)
+    if project_id not in members:
+        return [], []
+    others = [
+        p
+        for p in everything
+        if p["project_id"] in members and p["project_id"] != project_id and Path(p["root"]).is_dir()
+    ]
+    others.sort(key=lambda p: (-_last_write(Path(p["root"])), str(p["root"])))
+    cap = MAX_SIBLINGS if capped else len(others)
+    notes = []
+    if len(others) > cap:
+        rest = len(others) - cap
+        notes.append(f"company memory: {rest} more repo{'s' if rest > 1 else ''} not searched")
+    return others[:cap], notes
+
+
+def _last_write(root: Path) -> float:
+    """When a repo's store was last written (its database or WAL file); 0 when it has none."""
+    from .storage import _store_path
+
+    stamps = [0.0]
+    for suffix in ("", "-wal"):
+        try:
+            stamps.append(os.stat(f"{_store_path(root)}{suffix}").st_mtime)
+        except OSError:
+            pass
+    return max(stamps)
+
+
+def sibling_label(project: dict[str, Any]) -> str:
+    return str(project.get("name") or Path(project["root"]).name)
+
+
+def sibling_reads(
+    siblings: list[dict[str, Any]],
+    read: Callable[[sqlite3.Connection], Any],
+    notes: list[str],
+) -> list[tuple[dict[str, Any], Any]]:
+    """(project, read(db)) for each sibling store, opened read-only at the current schema.
+
+    A busy (locked) store is skipped after SIBLING_TIMEOUT, as is one that is missing, older or
+    unreadable; each skip adds a notice. Never raises for a store problem.
+    """
+    from . import storage
+
+    found = []
+    for project in siblings:
+        label = clip(sibling_label(project), 40)
+        try:
+            db = storage.connect_read_only(Path(project["root"]), timeout=SIBLING_TIMEOUT)
+        except storage.StoreMissingError:
+            continue  # registered but never written: nothing to read
+        except (OSError, ValueError, sqlite3.Error) as error:
+            notes.append(f"company memory: {label} skipped ({_skip_reason(error)})")
+            continue
+        try:
+            version = db.execute("SELECT COALESCE(MAX(version),0) FROM schema_migrations")
+            if int(version.fetchone()[0]) != storage.SCHEMA_VERSION:
+                notes.append(f"company memory: {label} skipped (older store)")
+                continue
+            found.append((project, read(db)))
+        except (OSError, ValueError, sqlite3.Error) as error:
+            notes.append(f"company memory: {label} skipped ({_skip_reason(error)})")
+        finally:
+            db.close()
+    return found
+
+
+def _skip_reason(error: Exception) -> str:
+    text = str(error).lower()
+    return "busy" if "locked" in text or "busy" in text else "unavailable"
+
+
+def qualified(project: dict[str, Any], item_id: str) -> str:
+    return f"{project['project_id']}{QUALIFIER}{item_id}"
+
+
+def qualify_row(project: dict[str, Any], row: dict[str, Any], label: bool = True) -> dict[str, Any]:
+    """A sibling's event or record row with every id it carries made fetchable from here:
+    `event_id`, `record_id` and the record's `source_event_ids` (JSON text) are qualified
+    with the sibling's project id, and (with `label`) `project` names the repo (review 9, M2)."""
+    for key in ("event_id", "record_id"):
+        if key in row:
+            row[key] = qualified(project, row[key])
+    cited = row.get("source_event_ids")
+    if isinstance(cited, str):
+        try:
+            ids = json.loads(cited)
+        except ValueError:
+            ids = None
+        if isinstance(ids, list):
+            row["source_event_ids"] = json.dumps(
+                [qualified(project, item) for item in ids if isinstance(item, str)]
+            )
+    if label:
+        row["project"] = sibling_label(project)
+    return row
+
+
 # Show-once: a pointer is injected at most once per client session until the set resets.
 SHOWN_RESET_SOURCES = frozenset({"startup", "clear", "compact"})
 SHOWN_RETENTION_DAYS = 30
@@ -680,7 +877,7 @@ SHOWN_RETENTION_DAYS = 30
 
 def _session_key(client: str, session: str) -> tuple[str, str]:
     # Keyed exactly as events and sessions store them, so a secret-bearing id never lands here.
-    return keyed(str(client)), keyed(str(session))
+    return keyed_pair(client, session)
 
 
 def shown_locators(engine: Any, project_id: str, client: str, session: str) -> set[str]:
@@ -761,7 +958,7 @@ def code_graph_pointer(root: Path) -> str | None:
 RRF_K = 60
 LIST_DEPTH = 20
 # Coverage thresholds (0..1): the share of a prompt's distinct terms an item must contain.
-# Provisional pending labelled data (Task 49): with all-terms coverage, unrelated long prompts
+# Provisional pending labelled data: with all-terms coverage, unrelated long prompts
 # peaked at 0.26 on synthetic probes, which 0.3 rejects. Not tuned on labelled real prompts.
 MIN_ITEM_SCORE = 0.3
 MIN_BEST_SCORE = 0.3
@@ -986,7 +1183,12 @@ def _once_per_session(
 
 
 def _ranked(
-    engine: Any, project_id: str, terms: list[str], client: str, session: str
+    engine: Any,
+    project_id: str,
+    terms: list[str],
+    client: str,
+    session: str,
+    notes: list[str] | None = None,
 ) -> list[Ranked]:
     from . import code_graph, docs_index
 
@@ -999,16 +1201,55 @@ def _ranked(
             docs_index.search_source(db, code_graph.SOURCE, terms, LIST_DEPTH),
             docs_index.search_people_source(db, people_space, terms, LIST_DEPTH),
         ]
+    # Company-wide memory (review 9, I3): every sibling's memory items merge into ONE list,
+    # ordered by their own score then rank, which joins the fusion at SIBLING_WEIGHT; so all
+    # siblings together weigh less than one local source and a local item wins every tie.
+    siblings, skipped = company_siblings(engine, project_id, getattr(engine, "space", None))
+    found = sibling_reads(siblings, lambda db: _memory_list(db, terms, client, session), skipped)
+    if notes is not None:
+        notes.extend(skipped)
+    merged: list[tuple[float, int, Pointer]] = []
+    for project, items in found:
+        label = clip(sibling_label(project), 24)
+        for position, (pointer, score) in enumerate(items):
+            locator = "fetch:" + qualified(project, pointer.locator.removeprefix("fetch:"))
+            title = f"[{label}] {pointer.title}"
+            merged.append((score, position, Pointer(pointer.kind, title, pointer.level, locator)))
+    merged.sort(key=lambda item: (-item[0], item[1], item[2].locator))
+    weighted = [(1.0, items) for items in lists]
+    weighted.append((SIBLING_WEIGHT, [(pointer, score) for score, _, pointer in merged]))
     fused: dict[str, float] = {}
     best: dict[str, tuple[Pointer, float]] = {}
-    for items in lists:
+    for weight, items in weighted:
         for position, (pointer, score) in enumerate(items, start=1):
-            fused[pointer.locator] = fused.get(pointer.locator, 0.0) + 1.0 / (RRF_K + position)
+            fused[pointer.locator] = fused.get(pointer.locator, 0.0) + weight / (RRF_K + position)
             if pointer.locator not in best or score > best[pointer.locator][1]:
                 best[pointer.locator] = (pointer, score)
     ranked = [Ranked(pointer, score, fused[locator]) for locator, (pointer, score) in best.items()]
-    ranked.sort(key=lambda item: (-item.fused, -item.score, item.pointer.locator))
+    ranked.sort(
+        key=lambda item: (-item.fused, -item.score, is_sibling(item.pointer), item.pointer.locator)
+    )
     return ranked
+
+
+def is_sibling(pointer: Pointer) -> bool:
+    """A pointer into a company sibling's store (its locator is qualified)."""
+    return QUALIFIER in pointer.locator.removeprefix("fetch:")
+
+
+def _capped(items: list[Ranked], limit: int) -> list[Ranked]:
+    """The first `limit` items, at most MAX_SIBLING_POINTERS of them from sibling repos."""
+    chosen: list[Ranked] = []
+    siblings = 0
+    for item in items:
+        if len(chosen) >= limit:
+            break
+        if is_sibling(item.pointer):
+            if siblings >= MAX_SIBLING_POINTERS:
+                continue
+            siblings += 1
+        chosen.append(item)
+    return chosen
 
 
 RELATED_ENV = "PROJECT_CONTEXT_RELATED"
@@ -1018,7 +1259,12 @@ def _related_pointer(
     engine: Any, project_id: str, chosen: list[Pointer], shown: set[str]
 ) -> list[Pointer]:
     """At most one current fact linked to a chosen fact, not shown yet; its kind reads `related`."""
-    ids = [p.locator.removeprefix("fetch:") for p in chosen if p.locator.startswith("fetch:")]
+    # Qualified (sibling) ids name another repo's store: their links are not followed here.
+    ids = [
+        p.locator.removeprefix("fetch:")
+        for p in chosen
+        if p.locator.startswith("fetch:") and not is_sibling(p)
+    ]
     if not ids:
         return []
     taken = {p.locator for p in chosen} | shown
@@ -1073,7 +1319,7 @@ def pointers(
         notes.extend(_once_per_session(engine, project_id, client, session, warnings))
     candidates = [
         item
-        for item in _ranked(engine, project_id, terms, client, session)
+        for item in _ranked(engine, project_id, terms, client, session, notes)
         if item.score >= MIN_ITEM_SCORE
     ]
     if not candidates:
@@ -1082,7 +1328,7 @@ def pointers(
     fresh = [item for item in candidates if item.pointer.locator not in shown]
     if not fresh or max(item.score for item in fresh) < MIN_BEST_SCORE:
         return []
-    chosen = [item.pointer for item in fresh[:limit]]
+    chosen = [item.pointer for item in _capped(fresh, limit)]
     if len(chosen) < limit and os.environ.get(RELATED_ENV, "1") != "0":
         chosen.extend(_related_pointer(engine, project_id, chosen, shown))
     if mark:

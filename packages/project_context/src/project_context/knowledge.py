@@ -1316,8 +1316,10 @@ def _forget_apply(db: sqlite3.Connection, plan: dict[str, Any]) -> None:
     _bump_records_revision(db)
 
 
-def _truncate_wal(db: sqlite3.Connection) -> bool:
-    """Checkpoint and truncate the WAL (old page images); readers can delay it briefly."""
+def truncate_wal(db: sqlite3.Connection) -> bool:
+    """Checkpoint and truncate the WAL (old page images); readers can delay it briefly.
+
+    Shared by forget and slim (the two commands that rewrite the store file)."""
     deadline = time.monotonic() + WAL_TRUNCATE_SECONDS
     db.execute("PRAGMA busy_timeout=100")  # Retried below until the deadline.
     while True:
@@ -1397,7 +1399,7 @@ def _physically_remove(engine: Any, project_id: str) -> dict[str, Any]:
                 result["vacuumed"] = True
             except sqlite3.Error as exc:
                 result["vacuum_error"] = f"{type(exc).__name__}: {exc}"
-            result["wal_truncated"] = _truncate_wal(db)
+            result["wal_truncated"] = truncate_wal(db)
     except Exception as exc:  # noqa: BLE001 - reported; the deletion has already committed
         result.setdefault("vacuum_error", f"{type(exc).__name__}: {exc}")
     projected, result["projection"] = _scrub_projection(engine, project_id)

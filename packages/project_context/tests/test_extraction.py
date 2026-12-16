@@ -1,7 +1,10 @@
 import concurrent.futures
+import json
+import sqlite3
 
 import pytest
 
+from project_context import extraction, storage
 from project_context.engine import Engine
 from project_context.extraction import claim_extraction, complete_extraction, extraction_status
 
@@ -176,8 +179,6 @@ def test_exclusions_and_documents(setup):
 
 
 def test_existing_project_endpoints_and_revision_provenance(setup):
-    import json
-
     e, p = setup
     e.record_event(
         p,
@@ -288,8 +289,6 @@ def test_confirmation_body_must_match_authoritative_reference(setup):
 
 
 def test_expiry_boundary_cannot_strand_pending_chunks(setup, monkeypatch):
-    from project_context import extraction
-
     e, p = setup
     b = claim_extraction(e, p, "codex", "s")
     with e.connect(p) as db:
@@ -303,10 +302,6 @@ def test_expiry_boundary_cannot_strand_pending_chunks(setup, monkeypatch):
 
 
 def test_migrate_draft_v2_chunks_preserving_provenance(setup):
-    import sqlite3
-
-    from project_context import storage
-
     e, p = setup
     b = claim_extraction(e, p, "codex", "s")
     path = e.project_root(p) / ".project-memory/memory.sqlite"

@@ -12,6 +12,7 @@ REPO = Path(__file__).resolve().parents[3]
 @pytest.mark.parametrize(
     "name",
     [
+        # was test_secret_paths_are_recognised
         ".env",
         ".env.local",
         ".ENV",
@@ -30,15 +31,7 @@ REPO = Path(__file__).resolve().parents[3]
         "id_ecdsa",
         ".git/config",
         "sub/.git/HEAD",
-    ],
-)
-def test_secret_paths_are_recognised(name):
-    assert fs_safety.is_secret_path(name)
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
+        # was test_case_variants_and_project_credential_directories_are_secret
         ".GIT/notes.md",
         "Sub/.Git/HEAD",
         ".ENVRC",
@@ -53,19 +46,26 @@ def test_secret_paths_are_recognised(name):
         ".Aws/credentials",
     ],
 )
-def test_case_variants_and_project_credential_directories_are_secret(name):
+def test_paths_are_secret(name):
     assert fs_safety.is_secret_path(name)
 
 
 @pytest.mark.parametrize(
-    "name", ["README.md", "docs/ROADMAP.md", ".env.example", "docs/key-notes.md", "gitignore.md"]
+    "name",
+    [
+        # was test_ordinary_paths_are_not_secret
+        "README.md",
+        "docs/ROADMAP.md",
+        ".env.example",
+        "docs/key-notes.md",
+        "gitignore.md",
+        # was test_credentials_documents_stay_indexable
+        "docs/credentials.md",
+        "credentials.rst",
+        "Credentials.MD",
+    ],
 )
-def test_ordinary_paths_are_not_secret(name):
-    assert not fs_safety.is_secret_path(name)
-
-
-@pytest.mark.parametrize("name", ["docs/credentials.md", "credentials.rst", "Credentials.MD"])
-def test_credentials_documents_stay_indexable(name):
+def test_paths_are_not_secret(name):
     assert not fs_safety.is_secret_path(name)
 
 

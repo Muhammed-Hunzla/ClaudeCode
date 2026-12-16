@@ -173,6 +173,133 @@ def test_envrc_points_both_clients_at_the_cabinet(tmp_path):
     )
 
 
+# Review 9 (I1): a company's walls name every personal location, not only the legacy folder.
+
+
+def _repos_folder(tmp_path):
+    """A repos-folder work root: Acme and Beta companies beside personal repos and a file."""
+    root = tmp_path / "GitHub"
+    for folder, space_id in (("Acme", "acme"), ("Beta", "beta")):
+        (root / folder).mkdir(parents=True)
+        (root / folder / space_layout.MARKER).write_text(space_layout.marker_text(space_id, folder))
+    for name in ("mine", "mine2"):
+        (root / name / ".project-memory" / "people").mkdir(parents=True)
+    (root / "notes.txt").write_text("personal\n")
+    return root
+
+
+def _registry(path, roots):
+    import sqlite3
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE projects(project_id TEXT PRIMARY KEY,root TEXT UNIQUE,name TEXT)")
+        for index, root in enumerate(roots):
+            db.execute("INSERT INTO projects VALUES(?,?,?)", (str(index), str(root), "p"))
+    return path
+
+
+def test_personal_locations_are_every_non_company_child_and_outside_personal_roots(tmp_path):
+    root = _repos_folder(tmp_path)
+    outside = tmp_path / "elsewhere" / "side"
+    outside.mkdir(parents=True)
+    registry = _registry(
+        tmp_path / "registry.sqlite",
+        [
+            root / "Acme" / "web",  # company repo: never personal
+            root / "mine",  # already covered by the work-root child
+            outside,  # personal repo outside the work root
+            tmp_path,  # an ancestor of the work root: never written (it would hold Acme)
+            tmp_path / "gone",  # missing folder: left out
+        ],
+    )
+    found = space_layout.wall_inputs(root, registry)
+    assert found.personal == [
+        str(root / "mine"),
+        str(root / "mine2"),
+        str(root / "notes.txt"),
+        str(outside),
+    ]
+    assert found.unsafe == {}
+    assert not (root / space_layout.PERSONAL_FOLDER).exists()
+
+
+def test_company_walls_deny_personal_locations_and_drop_a_missing_personal_folder(tmp_path):
+    root = _repos_folder(tmp_path)
+    found = space_layout.wall_inputs(root, None)
+    acme = next(space for space in found.spaces if space["id"] == "acme")
+    deny = space_layout.claude_wall(acme, found.spaces, found.walled, found.personal)["deny"]
+    for name in ("mine", "mine2"):
+        for tool in ("Read", "Edit", "Cd"):
+            assert f"{tool}(//{str(root / name).lstrip('/')}/**)" in deny
+    # A file is denied by its exact path.
+    assert f"Read(//{str(root / 'notes.txt').lstrip('/')})" in deny
+    assert f"Read(//{str(root / 'Beta').lstrip('/')}/**)" in deny
+    assert not any("/Personal" in rule for rule in deny)  # the folder does not exist
+    assert not any("/Acme" in rule for rule in deny)
+    home = tmp_path / "home"
+    home.mkdir()
+    lines = space_layout.codex_profile(acme, found.spaces, home, found.walled, found.personal)
+    rules = tomllib.loads("\n".join(lines))["permissions"]["space-acme"]["filesystem"]
+    assert rules[str(root / "mine")] == "deny" and rules[str(root / "notes.txt")] == "deny"
+    assert str(root / space_layout.PERSONAL_FOLDER) not in rules
+    # A Personal folder that does exist is a non-company child: still denied.
+    (root / space_layout.PERSONAL_FOLDER).mkdir()
+    found = space_layout.wall_inputs(root, None)
+    deny = space_layout.claude_wall(acme, found.spaces, found.walled, found.personal)["deny"]
+    assert f"Read(//{str(root / 'Personal').lstrip('/')}/**)" in deny
+
+
+def _environment(root, home):
+    """The shared environment repo in the work root, linked from home/.claude like the installer."""
+    env = root / "ClaudeCode"
+    for folder in ("home/rules", "home/skills", "scripts", "packages", ".project-memory", "reports"):
+        (env / folder).mkdir(parents=True)
+    (env / "README.md").write_text("x")
+    (env / "CHANGELOG.md").write_text("x")
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "rules").symlink_to(env / "home" / "rules")
+    return env
+
+
+def test_shared_environment_is_readable_and_only_its_private_parts_are_walled(tmp_path):
+    root = _repos_folder(tmp_path)
+    home = tmp_path / "home"
+    env = _environment(root, home)
+    assert space_layout.environment_root(home) == str(env)
+    found = space_layout.wall_inputs(root, None, home)
+    assert str(env) not in found.personal
+    for private in (".project-memory", "reports", "CHANGELOG.md"):
+        assert str(env / private) in found.personal
+    for shared in ("home", "scripts", "packages", "README.md"):
+        assert str(env / shared) not in found.personal
+    assert str(root / "mine") in found.personal  # other personal repos stay walled
+    acme = next(space for space in found.spaces if space["id"] == "acme")
+    deny = space_layout.claude_wall(acme, found.spaces, found.walled, found.personal)["deny"]
+    assert f"Read(//{str(env / 'reports').lstrip('/')}/**)" in deny
+    assert not any(rule.endswith(str(env).lstrip("/") + "/**)") for rule in deny)
+    lines = space_layout.codex_profile(acme, found.spaces, home, found.walled, found.personal)
+    rules = tomllib.loads("\n".join(lines))["permissions"]["space-acme"]["filesystem"]
+    assert rules[str(env / "scripts")] == "read" and rules[str(env / "home")] == "read"
+    assert rules[str(env / ".project-memory")] == "deny"
+    assert str(env) not in rules
+
+
+def test_no_environment_link_means_no_environment(tmp_path):
+    home = tmp_path / "home"
+    (home / ".claude" / "rules").mkdir(parents=True)  # a real folder, not a link
+    assert space_layout.environment_root(home) is None
+    assert space_layout.environment_read(home) == []
+
+
+def test_unsafe_personal_names_are_left_out_with_a_reason(tmp_path):
+    root = _repos_folder(tmp_path)
+    (root / "old [copy]").mkdir()
+    found = space_layout.wall_inputs(root, None)
+    assert str(root / "old [copy]") in found.unsafe
+    assert str(root / "old [copy]") not in found.personal
+
+
 def test_layout_parses_as_python_39():
     ast.parse(Path(space_layout.__file__).read_text(), feature_version=(3, 9))
 

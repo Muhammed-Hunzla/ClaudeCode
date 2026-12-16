@@ -398,8 +398,9 @@ def search(
         return [pointer for pointer, _ in search_source(db, source, terms, limit)]
 
 
-# People files (spec §5.7, walls §4.6): `<space>/people/*.md` with a `Scope:` line become
-# person pointers in the index of every project of that space, and of no other space.
+# People files (spec §5.7, walls §4.6): `<company>/people/*.md` with a `Scope:` line become
+# person pointers in the index of every project of that company, and of no other space; a
+# personal repo's own `.project-memory/people/*.md` only in that repo (spaces.notes_space).
 PEOPLE_SOURCE = "person"
 _SCOPE_LINE = re.compile(r"(?m)^Scope:\s*\S")
 
@@ -514,7 +515,9 @@ def refresh_people(engine: Any, project: str, deadline: float | None = None) -> 
     space_id: str | None = None
     try:
         with spaces.one_view():
-            space = spaces.space_for_path(engine.project_root(project))
+            root = engine.project_root(project)
+            # A company's shared people folder, or this personal repo's own (ADR 0015).
+            space = spaces.notes_space(spaces.space_for_path(root), root)
             space_id = str(space.id)
             files = people_files(space)
 
@@ -543,7 +546,3 @@ def search_people_source(
     if stamp is None or stamp[0] != space_id:
         return []
     return search_source(db, PEOPLE_SOURCE, terms, limit)
-
-
-def search_people(engine: Any, project: str, query: str, limit: int) -> list[Pointer]:
-    return search(engine, project, query, limit, PEOPLE_SOURCE)

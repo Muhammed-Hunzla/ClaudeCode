@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from .ingest import keyed
+from .ingest import keyed_pair
 from .models import EXTRACTION_CONTINUATION as CONTINUATION
 
 
@@ -33,7 +33,7 @@ def _receipts(db: Any, client: str, session: str) -> int:
 
 def begin_turn(engine: Any, project: str, client: str, session: str, turn: str) -> str:
     # The store holds identities keyed, as events do; the instruction keeps the raw id.
-    stored_client, stored_session = keyed(client), keyed(session)
+    stored_client, stored_session = keyed_pair(client, session)
     with engine.connect(project) as db:
         _table(db)
         db.execute(
@@ -49,7 +49,7 @@ def begin_turn(engine: Any, project: str, client: str, session: str, turn: str) 
 
 
 def stop_gate(engine: Any, project: str, client: str, session: str, already_active: bool) -> dict:
-    stored_client, stored_session = keyed(client), keyed(session)
+    stored_client, stored_session = keyed_pair(client, session)
     status = engine.extraction_status(project)
     with engine.connect(project) as db:
         db.execute("BEGIN IMMEDIATE")

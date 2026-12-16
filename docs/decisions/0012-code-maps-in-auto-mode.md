@@ -20,3 +20,7 @@ Consequences. Map builds and refreshes cost tokens from the active session (Clau
 hooks only print instructions and never call a model. Projects without code get no notice.
 Updates follow commits, so uncommitted work is mapped at the next commit. The rule
 `understand-anything.md` no longer limits `--auto-update` to explicit requests.
+
+Corrected 2026-12-12: the rule file `understand-anything.md` was removed; its auto-mode line now
+lives in `home/rules/principles.md` (Context budget) and its maintenance policy in root
+`AGENTS.md`, per the rules refactor; the decision is unchanged.

@@ -1,27 +1,27 @@
 import contextlib
 import gc
+import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from project_context import cli, dedupe, knowledge, storage
-from project_context.engine import Engine
+from project_context import cli, dedupe, ingest, knowledge, maintenance, secret_guard, storage
 from project_context.extraction import claim_extraction, complete_extraction
-
-
-@pytest.fixture
-def store(tmp_path):
-    engine = Engine(tmp_path / "registry")
-    root = tmp_path / "project"
-    root.mkdir()
-    return engine, engine.register(root)["project_id"]
+from project_context.hooks import handle_hook
+from project_context.retrieval import read_only_search
+from project_context.reuse_gate import _receipt_key, _turn
+from project_context.routing import publish_context
+from project_context.secret_guard import Finding
+from project_context.verify_gate import _key
 
 
 def evidence(engine, project, text="User said so", source_id="m1", role="user"):
@@ -437,8 +437,6 @@ def test_lock_contention_is_not_recorded_as_a_failure(store, monkeypatch):
 
 
 def test_doctor_surfaces_the_failed_upgrade(store, monkeypatch, capsys, tmp_path):
-    from project_context import cli
-
     e, p = store
     path = _v3_store_with_duplicates(e, p)
     _counting(monkeypatch, "_migrate_v4", {"fail": True})
@@ -1532,8 +1530,6 @@ AWS = "AKIA" + "Q7ZK3MNB8YVHT2LP"
 
 
 def test_long_prompts_keep_head_and_tail_with_marker(store):
-    from project_context import ingest
-
     text = "HEAD " + "x" * 20000 + " TAIL"
     capped = ingest.cap_prompt(text)
     assert capped.startswith("HEAD ") and capped.endswith(" TAIL")
@@ -1570,8 +1566,6 @@ def test_long_current_prompt_transcript_copy_is_still_excluded(store):
 
 
 def test_chunk_still_secret_after_redaction_is_quarantined(store, monkeypatch):
-    from project_context import ingest
-
     e, p = store
     monkeypatch.setattr(ingest, "redact_secrets", lambda text: text)
     leak = e.record_event(
@@ -1595,8 +1589,6 @@ def test_chunk_still_secret_after_redaction_is_quarantined(store, monkeypatch):
 
 
 def test_redacted_text_is_not_quarantined(store):
-    from project_context import ingest
-
     e, p = store
     ev = evidence(e, p, "api_key=supersecretvalue and safe", "ok")
     row = rows(e, p, "SELECT * FROM events WHERE event_id=?", (ev,))[0]
@@ -1618,8 +1610,6 @@ def _leak(e, p, source_id="leak", body=None, metadata=None):
 
 
 def test_quarantined_secret_bytes_never_reach_any_database_file(store, monkeypatch):
-    from project_context import ingest
-
     e, p = store
     monkeypatch.setattr(ingest, "redact_secrets", lambda text: text)
     leak = _leak(e, p)
@@ -1642,8 +1632,6 @@ def test_quarantined_secret_bytes_never_reach_any_database_file(store, monkeypat
 
 
 def test_quarantine_metadata_holds_rule_names_only(store, monkeypatch):
-    from project_context import ingest
-
     e, p = store
     monkeypatch.setattr(ingest, "redact_secrets", lambda text: text)
     leak = _leak(e, p, metadata={"note": "copied " + AWS, "tool_name": "Bash"})
@@ -1659,8 +1647,6 @@ def test_quarantine_metadata_holds_rule_names_only(store, monkeypatch):
 
 
 def test_quarantined_replay_is_idempotent(store, monkeypatch):
-    from project_context import ingest
-
     e, p = store
     monkeypatch.setattr(ingest, "redact_secrets", lambda text: text)
     first = _leak(e, p)
@@ -1670,8 +1656,6 @@ def test_quarantined_replay_is_idempotent(store, monkeypatch):
 
 
 def test_quarantined_events_are_excluded_from_every_read_path(store, monkeypatch):
-    from project_context import ingest
-
     e, p = store
     clean = evidence(e, p, "violet deploy notes are public", "clean")
     monkeypatch.setattr(ingest, "redact_secrets", lambda text: text)
@@ -1679,7 +1663,6 @@ def test_quarantined_events_are_excluded_from_every_read_path(store, monkeypatch
     assert [r["event_id"] for r in e.search_context(p, "violet deploy")["evidence"]] == [clean]
     fetched = e.fetch_evidence(p, [leak, clean])["evidence"]
     assert [r["event_id"] for r in fetched] == [clean]
-    from project_context.retrieval import read_only_search
 
     readonly = read_only_search(e, p, "violet deploy")["evidence"]
     assert [r["event_id"] for r in readonly] == [clean]
@@ -1688,7 +1671,6 @@ def test_quarantined_events_are_excluded_from_every_read_path(store, monkeypatch
     e.extraction_status(p)
     chunks = rows(e, p, "SELECT event_id FROM extraction_chunks")
     assert leak not in [c["event_id"] for c in chunks]
-    from project_context.routing import publish_context
 
     publish_context(e, p)
     context = e.project_root(p) / ".project-memory/context"
@@ -1697,8 +1679,6 @@ def test_quarantined_events_are_excluded_from_every_read_path(store, monkeypatch
 
 
 def test_cap_never_splits_a_redaction_marker_or_leaks_a_cut_secret(store):
-    from project_context import ingest
-
     e, p = store
     # The raw key spans the head cut (index 6000); its 25-character redaction marker
     # does too. A second key's marker spans the tail cut (2000 characters from the end).
@@ -1721,8 +1701,6 @@ def test_cap_never_splits_a_redaction_marker_or_leaks_a_cut_secret(store):
 
 
 def test_cap_cut_inside_assigned_marker_is_not_quarantined(store):
-    from project_context import ingest
-
     e, p = store
     value = "Kx7pQ2" + "mW9vR4tY6bN3"
     body = "x" * 5982 + " " + "tok" + "en: " + value + " " + "word " * 3000
@@ -1743,8 +1721,6 @@ def test_cap_cut_inside_assigned_marker_is_not_quarantined(store):
 
 
 def test_redaction_marker_before_a_long_path_is_not_quarantined():
-    from project_context import ingest
-
     # A literal marker already in the captured text (say, a pasted context packet).
     text = "pass" + "word: [REDACTED:assigned-secret]\n/Users/someone/Documents/GitHub/Repo9"
     assert ingest.secret_leftovers(text, ingest.stored_body(text, "user")) == []
@@ -1772,8 +1748,6 @@ def _files_contain(e, p, needle):
 
 @pytest.mark.parametrize("text", OVERLAPS)
 def test_strict_redaction_covers_the_union_of_overlapping_findings(text):
-    from project_context import secret_guard
-
     assert TAIL not in secret_guard.redact(text)
     assert "[REDACTED" in secret_guard.redact(text)
 
@@ -1800,9 +1774,6 @@ def test_overlap_inputs_never_store_a_secret_tail(store, role):
 
 
 def test_leftovers_catch_a_surviving_tail_of_a_pre_redaction_finding(store, monkeypatch):
-    from project_context import ingest
-    from project_context.secret_guard import Finding
-
     original = OVERLAPS[0]
     assert ingest.secret_leftovers(original, "unrelated") == []
 
@@ -1830,8 +1801,6 @@ def test_leftovers_catch_a_surviving_tail_of_a_pre_redaction_finding(store, monk
 
 
 def test_read_only_search_works_on_a_v3_store(store):
-    from project_context.retrieval import read_only_search
-
     e, p = store
     first = evidence(e, p, "violet legacy evidence", "v3")
     path = e.project_root(p) / ".project-memory/memory.sqlite"
@@ -1850,8 +1819,6 @@ def test_read_only_search_works_on_a_v3_store(store):
 
 
 def test_replayed_older_quarantined_revision_is_idempotent(store, monkeypatch):
-    from project_context import ingest
-
     e, p = store
     monkeypatch.setattr(ingest, "redact_secrets", lambda text: text)
 
@@ -1884,8 +1851,6 @@ def test_replayed_older_quarantined_revision_is_idempotent(store, monkeypatch):
 
 
 def test_secret_source_revision_is_stored_as_a_keyed_hash(store, monkeypatch):
-    from project_context import ingest
-
     e, p = store
     monkeypatch.setattr(ingest, "redact_secrets", lambda text: text)
     event = {
@@ -1927,8 +1892,6 @@ def test_identity_columns_never_store_a_secret(store):
 
 
 def test_cap_never_grows_the_text_and_role_is_case_insensitive():
-    from project_context import ingest
-
     for extra in range(120):
         text = "a " * ((ingest.PROMPT_CAP + extra) // 2)
         assert len(ingest.cap_prompt(text)) <= len(text)
@@ -1940,8 +1903,6 @@ def test_cap_never_grows_the_text_and_role_is_case_insensitive():
 
 
 def test_record_record_rejects_quarantined_evidence(store, monkeypatch):
-    from project_context import ingest
-
     e, p = store
     monkeypatch.setattr(ingest, "redact_secrets", lambda text: text)
     leak = _leak(e, p)["event_id"]
@@ -1970,8 +1931,6 @@ COINCIDENCES = (
 
 @pytest.mark.parametrize(("secret", "prose"), COINCIDENCES)
 def test_coincidental_overlap_with_ordinary_text_is_not_quarantined(store, secret, prose):
-    from project_context import ingest, secret_guard
-
     e, p = store
     body = secret + prose
     assert secret_guard.scan(body), "the probe must contain a block-mode finding"
@@ -1983,8 +1942,6 @@ def test_coincidental_overlap_with_ordinary_text_is_not_quarantined(store, secre
 
 
 def test_a_true_repeat_of_a_secret_value_is_quarantined(store):
-    from project_context import ingest
-
     e, p = store
     value = "Hq7Vz2" + "Lk9Pw4Xr8"
     body = "pass" + "word=" + value + "\nrotated; the old " + value + " copy is still here"
@@ -1999,9 +1956,6 @@ def test_a_true_repeat_of_a_secret_value_is_quarantined(store):
 
 
 def test_space_split_value_left_partly_unredacted_is_quarantined(store, monkeypatch):
-    from project_context import ingest
-    from project_context.secret_guard import Finding
-
     e, p = store
     value = "Xq7Z kP9m " + "Lw3R vB8n"
     body = "pass" + 'word = "' + value + '" for violet'
@@ -2029,8 +1983,6 @@ def test_role_none_is_rejected(store):
 
 
 def test_secret_session_ids_are_keyed_in_sessions_and_stop_keys(store):
-    from project_context.hooks import handle_hook
-
     e, p = store
     session = "s-" + AWS
     e.record_session_scope(p, "codex", session, "violet-branch", None)
@@ -2057,10 +2009,6 @@ def test_secret_session_ids_are_keyed_in_sessions_and_stop_keys(store):
 
 
 def test_secret_session_id_round_trips_prompt_extraction_and_receipts(store):
-    from project_context.hooks import handle_hook
-    from project_context.reuse_gate import _receipt_key, _turn
-    from project_context.verify_gate import _key
-
     e, p = store
     session = "s-" + AWS
     with e.connect(p) as db:
@@ -2100,8 +2048,6 @@ def test_secret_session_id_round_trips_prompt_extraction_and_receipts(store):
 
 
 def _post_tool(e, p, client, tool, tool_input, response=None, key="tool_input"):
-    from project_context.hooks import handle_hook
-
     handle_hook(
         e,
         client,
@@ -2187,13 +2133,11 @@ def test_many_changed_paths_are_capped(store):
 def test_other_tool_output_is_still_captured(store):
     e, p = store
     assert _post_tool(e, p, "codex", "Bash", {"command": "pytest -q"}, "pytest: 3 passed") == [
-        "pytest: 3 passed"
+        "Tool: Bash\nCommand: pytest -q\nResult: pytest: 3 passed"
     ]
 
 
 def _billing_records(e, p, count, start=0):
-    import uuid
-
     ids = []
     for index in range(start, start + count):
         ev = evidence(e, p, f"invoice source {index}", f"inv{index}")
@@ -2228,7 +2172,6 @@ def test_condense_builds_cited_summary_once_and_rebuilds_on_change(store):
 
 
 def test_condense_runs_in_stop_maintenance_and_cli(store, monkeypatch, capsys):
-    from project_context import cli
     from project_context.maintenance import maintain_context
 
     def fail(*_args, **_kwargs):
@@ -2510,9 +2453,6 @@ def test_condense_survives_a_clock_behind_the_current_summary(store, monkeypatch
 
 
 def test_stop_hook_warns_when_condense_fails(store, monkeypatch):
-    from project_context import maintenance
-    from project_context.hooks import handle_hook
-
     e, p = store
     monkeypatch.setattr(
         maintenance,
@@ -2585,8 +2525,6 @@ def test_concurrent_condense_keeps_one_current_summary(store, tmp_path):
 
 
 def test_forget_record_removes_record_sources_dependents_and_projection(store):
-    from project_context.routing import publish_context
-
     e, p = store
     secret_ev = evidence(e, p, "Ada prefers a dark mode dashboard", "s1")
     other_ev = evidence(e, p, "Keep the header sticky", "s2")
@@ -2645,8 +2583,6 @@ def test_forget_person_removes_entity_relations_and_source_chunks(store):
 
 
 def test_forget_unknown_target_and_cli_preview(store, capsys):
-    from project_context import cli
-
     e, p = store
     with pytest.raises(ValueError, match="Nothing to forget"):
         knowledge.forget(e, p, "nobody")
@@ -2701,10 +2637,7 @@ def _extract(e, p, records, entities, relations):
 
 
 def test_forget_person_leaves_the_marker_nowhere_but_reported_backups(store):
-    import hashlib
-
     from project_context.operations import backup
-    from project_context.routing import publish_context
 
     e, p = store
     kept_ev = evidence(e, p, "Keep the navigation header sticky", "keep")
@@ -2760,8 +2693,6 @@ def test_forget_person_leaves_the_marker_nowhere_but_reported_backups(store):
 
 
 def test_forget_removes_every_revision_including_keyed_and_quarantined(store, monkeypatch):
-    from project_context import ingest
-
     e, p = store
     message = {"source": "codex", "session_id": "s", "source_id": "msg-" + AWS, "role": "user"}
     one = e.record_event(p, dict(message, body=f"first {FORGET_MARK}"))["event_id"]
@@ -2978,8 +2909,6 @@ def test_forget_leaves_every_unrelated_row_byte_identical(store):
 
 
 def test_forget_preview_changes_nothing(store):
-    from project_context.routing import publish_context
-
     e, p = store
     target = e.record_record(p, "task", "Preview me", [evidence(e, p, "Preview me", "pv")])
     publish_context(e, p)
@@ -3256,7 +3185,6 @@ def test_forget_reports_post_commit_failures_and_always_lists_backups(store, mon
 def test_documented_pre_v4_rollback_restores_the_v3_store(store, tmp_path):
     """Final fix B3: the manual rollback in docs/PROJECT_CONTEXT.md works. Move the store and
     its -wal/-shm aside (never leave a newer WAL next to the old copy), then copy back."""
-    import shutil
 
     e, p = store
     evidence(e, p, "kept before the upgrade", "v3")

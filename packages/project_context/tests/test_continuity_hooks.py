@@ -1,4 +1,6 @@
+import io
 import json
+import sqlite3
 import sys
 import time
 import types
@@ -6,10 +8,14 @@ from datetime import UTC, datetime
 
 import pytest
 
+import project_context
 from project_context import (
+    cli,
     continuity,
     hooks,
     knowledge,
+    maintenance,
+    models,
     retrieval,
     session_log,
     spaces,
@@ -164,7 +170,7 @@ def test_stop_logs_the_turn_and_renders_the_daily_note(
     git_project, fake_spaces, no_extraction_gate, write_resume, client
 ):
     engine, root, project = git_project
-    space, _ = fake_spaces
+    space, spaces = fake_spaces
     prompt(engine, root, client)
     edit(root)
     write_resume(root)
@@ -172,7 +178,8 @@ def test_stop_logs_the_turn_and_renders_the_daily_note(
     row = session_log.last_turn(engine, project, client, "s")
     assert row["verify_result"] == "no_command" and row["resume_updated"] == 1
     assert json.loads(row["changed_paths"]) == ["src/a.py"]
-    daily = space.daily_dir / f"{datetime.now(UTC).date().isoformat()}.md"
+    # A personal daily note is the repo's own (ADR 0015).
+    daily = spaces.notes_space(space, root).daily_dir / f"{datetime.now(UTC).date().isoformat()}.md"
     assert f"· {client} · verify no_command · resume updated" in daily.read_text()
 
 
@@ -210,7 +217,7 @@ def test_sealed_pin_logs_and_renders_nothing_without_a_message(
     git_project, fake_spaces, no_extraction_gate, write_resume, monkeypatch, client
 ):
     engine, root, project = git_project
-    space, _ = fake_spaces
+    space, spaces = fake_spaces
     sealed = spaces.make_space("invalid:walled", "company", space.root)
     monkeypatch.setattr(spaces, "pinned_space", lambda engine, project, client, session: sealed)
     calls = []
@@ -347,8 +354,6 @@ def test_changelog_line_after_a_pass_does_not_rerun_the_check(
 
 
 def test_every_stop_continuation_prefix_is_listed_once():
-    from project_context import models
-
     assert models.STOP_CONTINUATIONS == (
         CONTINUATION,
         continuity.RECORD_CONTINUATION,
@@ -368,8 +373,6 @@ def test_every_stop_continuation_prefix_is_listed_once():
     ],
 )
 def test_is_continuation_ignores_leading_whitespace(text, expected):
-    from project_context import models
-
     assert models.is_continuation(text) is expected
 
 
@@ -451,10 +454,6 @@ def test_verify_replay_after_a_record_block_cannot_block_the_record_check_again(
 
 
 def _break_module(monkeypatch, name):
-    import sys
-
-    import project_context
-
     monkeypatch.delattr(project_context, name)
     monkeypatch.setitem(sys.modules, f"project_context.{name}", None)
 
@@ -523,8 +522,6 @@ def test_changed_paths_are_computed_once_per_stop(
 def test_any_context_map_failure_is_a_type_named_warning(
     git_project, fake_spaces, no_extraction_gate, monkeypatch
 ):
-    from project_context import maintenance
-
     engine, root, project = git_project
     monkeypatch.setattr(maintenance, "maintain_context", boom)
     prompt(engine, root, "codex")
@@ -633,8 +630,6 @@ def test_a_start_without_a_cwd_pins_nothing_and_writes_no_profile(git_project, s
 
 
 def test_a_busy_pin_store_pins_nothing_and_writes_no_profile(git_project, start_parts, monkeypatch):
-    import sqlite3
-
     engine, root, _ = git_project
     calls, _ = start_parts
     monkeypatch.setattr(spaces, "PIN_READ_TIMEOUT", 0.05)
@@ -726,22 +721,25 @@ def test_an_unreadable_health_attempt_record_does_not_block_the_check(
     assert calls["run"] == [False]
 
 
-def test_missing_optional_parts_are_skipped_silently(git_project, fake_spaces, monkeypatch):
+def test_missing_optional_parts_are_notices_and_the_card_still_shows(
+    git_project, fake_spaces, monkeypatch
+):
     engine, root, _ = git_project
     monkeypatch.delattr(retrieval, "reset_shown", raising=False)
     monkeypatch.setitem(sys.modules, "project_context.health", None)
     out = start(engine, root, "codex")
     assert out["hookSpecificOutput"]["additionalContext"].startswith("SESSION CARD")
-    assert "session start" not in json.dumps(out)
+    assert "session start: context reset unavailable (AttributeError)" in json.dumps(out)
 
 
-def test_optional_part_without_the_function_is_skipped(
+def test_optional_part_without_the_function_is_a_notice(
     git_project, fake_spaces, start_parts, monkeypatch
 ):
     engine, root, _ = git_project
     monkeypatch.setitem(sys.modules, "project_context.health", types.SimpleNamespace())
     out = start(engine, root, "codex")
-    assert "session start" not in json.dumps(out)
+    assert out["hookSpecificOutput"]["additionalContext"].startswith("SESSION CARD")
+    assert "(AttributeError)" in json.dumps(out)
 
 
 @pytest.mark.parametrize("step", ["space", "context reset", "profile", "health check"])
@@ -799,10 +797,6 @@ def test_compact_start_carries_the_full_note(git_project, fake_spaces, start_par
 def test_cli_session_start_prints_valid_json(
     git_project, fake_spaces, start_parts, monkeypatch, capsys, client
 ):
-    import io
-
-    from project_context import cli
-
     engine, root, _ = git_project
     payload = {"hook_event_name": "SessionStart", "session_id": "s", "cwd": str(root)}
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))

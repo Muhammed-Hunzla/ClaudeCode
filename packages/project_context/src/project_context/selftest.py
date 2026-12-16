@@ -13,6 +13,7 @@ proxies point at a closed local port so no case can reach the network. Hooks run
 because the command guard resolves relative `rm` targets against the process folder.
 """
 
+import contextlib
 import json
 import os
 import shlex
@@ -406,7 +407,37 @@ def _enrolled_cases(
         left = _shown(home, registry, project, client, session)
         return f"PostCompact left {len(left)} shown pointer(s)" if left else None
 
-    prompt = _event("UserPromptSubmit", session, repo, prompt="Where is main.py defined?")
+    question = "Where is main.py defined?"
+    prompt = _event("UserPromptSubmit", session, repo, prompt=question)
+    # The user's reply to the design question the gate makes the assistant ask.
+    answer = "Keep the page plain and simple please."
+    reply = _event("UserPromptSubmit", session, repo, prompt=answer)
+    page = _write(client, session, repo, str(repo / "src/page.html"), "<p>selftest</p>\n")
+
+    def reuse_receipt() -> None:
+        # The reuse gate runs first; with its receipt, the design gate decides the write.
+        from .engine import Engine
+        from .reuse_gate import record_preflight
+
+        with _home_env(home), contextlib.suppress(Exception):  # the hook then shows why
+            record_preflight(
+                *(Engine(registry), project, client, session, "Selftest page markup"),
+                *(["src/main.py"], ["src/page.html"], "Only the selftest page varies"),
+                ["src/main.py"],
+            )
+
+    def design_receipt() -> None:
+        # Quotes the reply the design-reply case sent through the real prompt hook after the
+        # design-block case; the reply began a new turn, so the reuse receipt comes again.
+        reuse_receipt()
+        from .design_gate import record_design
+        from .engine import Engine
+
+        decision = {"kind": "user_spec", "user_quote": answer}
+        reference = "Selftest: UI/UX Pro Max consulted for a plain page."
+        with _home_env(home), contextlib.suppress(Exception):  # the hook then shows why
+            record_design(Engine(registry), project, client, session, reference, decision)
+
     return [
         Case(
             f"{client}:enrolled-session-start",
@@ -416,6 +447,23 @@ def _enrolled_cases(
             models.CARD_START,
         ),
         Case(f"{client}:enrolled-prompt", client, prompt, "visible", project),
+        Case(
+            f"{client}:design-block",
+            client,
+            page,
+            "deny",
+            "design-preflight",
+            prepare=reuse_receipt,
+        ),
+        Case(f"{client}:design-reply", client, reply, "visible", project),
+        Case(
+            f"{client}:design-allow",
+            client,
+            page,
+            "visible",
+            "Design receipt used",
+            prepare=design_receipt,
+        ),
         Case(
             f"{client}:enrolled-post-compact",
             client,

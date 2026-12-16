@@ -1,6 +1,6 @@
 import pytest
 
-from project_context import secret_guard
+from project_context import ingest, secret_guard
 
 AWS = "AKIA" + "Q7ZK3MNB8YVHT2LP"
 GITHUB = "ghp_" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7d"
@@ -31,24 +31,6 @@ PEM = "-----BEGIN " + "PRIVATE KEY-----\nMIIEvQIBADAN\n-----END " + "PRIVATE KEY
 )
 def test_each_rule_detects_its_secret(text, rule):
     assert [finding.rule for finding in secret_guard.scan(text)] == [rule]
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "AKIAIOSFODNN7EXAMPLE",
-        "API_KEY=changeme",
-        "API_KEY=your-api-key-here",
-        "token: ${GITHUB_TOKEN}",
-        "password = process.env.DB_PASSWORD",
-        "API_KEY=<insert-key>",
-        "password=xxxxxxxxxxxxxxxx",
-        "the token expired, ask for a new one",
-        "def test_password_reset(): pass",
-    ],
-)
-def test_placeholders_and_prose_are_not_findings(text):
-    assert secret_guard.scan(text) == []
 
 
 def test_block_mode_ignores_low_entropy_values_but_strict_mode_redacts_them():
@@ -118,6 +100,17 @@ def test_authorization_and_short_bearer_are_redacted_in_strict_mode():
 @pytest.mark.parametrize(
     "text",
     [
+        # was test_placeholders_and_prose_are_not_findings
+        "AKIAIOSFODNN7EXAMPLE",
+        "API_KEY=changeme",
+        "API_KEY=your-api-key-here",
+        "token: ${GITHUB_TOKEN}",
+        "password = process.env.DB_PASSWORD",
+        "API_KEY=<insert-key>",
+        "password=xxxxxxxxxxxxxxxx",
+        "the token expired, ask for a new one",
+        "def test_password_reset(): pass",
+        # was test_code_like_values_are_not_block_findings
         "token = self.get_token_from_header()",
         "secret = secrets.token_urlsafe(32)",
         "api_key = settings.OPENAI_API_KEY",
@@ -125,7 +118,7 @@ def test_authorization_and_short_bearer_are_redacted_in_strict_mode():
         "token = access_token_value",
     ],
 )
-def test_code_like_values_are_not_block_findings(text):
+def test_text_is_not_a_finding(text):
     assert secret_guard.scan(text) == []
 
 
@@ -229,8 +222,6 @@ def test_env_template_is_matched_case_insensitively(monkeypatch):
 
 
 def test_credentials_assignment_is_a_finding_like_the_dict_key():
-    from project_context import ingest
-
     text = "db_credentials=" + LITERAL_BEARER
     assert [finding.rule for finding in secret_guard.scan(text)] == ["assigned-secret"]
     assert LITERAL_BEARER not in ingest.redact(text)

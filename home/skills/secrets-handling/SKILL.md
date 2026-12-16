@@ -46,17 +46,17 @@ compromised: tell the user to rotate/revoke it.
   `cat .env`, `echo $KEY`, `env`, or `printenv KEY` (these print values to output
   that memory capture and transcripts record).
 
-## Keeping secrets out of claude-mem
-claude-mem has no native redaction — the guarantee is behavioral and follows from
+## Keeping secrets out of memory capture
+Capture records the tool-use stream, so the guarantee is behavioral and follows from
 the rules above: because you don't open secret files and don't print values, the
-values never enter the tool-use stream claude-mem observes. A variable name in a
+values never enter that stream. A variable name in a
 command is fine (the shell expands the value at runtime; the value isn't in the
 command text). Reading a literal value (the rare exception) will be captured — do it
 only when necessary.
 
 ## Never commit / leak response
 - Never `git add` a secret file. If you find one staged, unstage it and confirm it's
-  gitignored (pairs with `repo-hygiene.md`).
+  gitignored (see the `project-docs` skill, Repository hygiene).
 - If a secret was exposed (committed, pasted, logged): rotate/revoke it now. It
   persists in git history, backups, and logs even after deletion — rotation is the
   real fix. Optional hardening: a pre-commit secret scanner (e.g. gitleaks).

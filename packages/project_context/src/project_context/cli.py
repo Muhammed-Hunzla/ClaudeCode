@@ -32,6 +32,8 @@ SPACE_SCOPED_COMMANDS = frozenset(
         "complete-extraction",
         "extraction-status",
         "reuse-preflight",
+        "design-preflight",
+        "visual-proof",
         "verify-command",
         "status",
         "backup",
@@ -44,8 +46,9 @@ SPACE_SCOPED_COMMANDS = frozenset(
 # either scoped or opens no project store: hook (the session pin decides), selftest (its own
 # HOME), space (markers only), rules-budget and changelog-check (local files).
 BASE_CHECKED_COMMANDS = frozenset({"mcp", "restore"})
-# User-run maintenance (forget, condense, doctor, the explicit imports) is space-scoped too,
-# but accepts --any-space so the user can repair or clean any space's store from anywhere.
+# User-run maintenance (forget, condense, slim, retire, doctor, the explicit imports) is
+# space-scoped too, but accepts --any-space so the user can repair or clean any space's store
+# from anywhere.
 # The command guard denies --any-space to agents. register and restore take paths, not ids.
 ADMIN_COMMANDS = models.ADMIN_COMMANDS
 
@@ -87,6 +90,8 @@ def parser() -> argparse.ArgumentParser:
         "claim-extraction",
         "complete-extraction",
         "reuse-preflight",
+        "design-preflight",
+        "visual-proof",
     ):
         q = sub.add_parser(name)
         q.add_argument("project")
@@ -125,6 +130,18 @@ def parser() -> argparse.ArgumentParser:
     forget.add_argument("project")
     forget.add_argument("target", help="Record id, person entity id, or person name")
     forget.add_argument("--yes", action="store_true", help="Delete; without it, only preview")
+    slim = sub.add_parser("slim")
+    slim.add_argument("project")
+    slim.add_argument(
+        "--yes", action="store_true", help="Back up, then shrink; without it, only preview"
+    )
+    retire = sub.add_parser("retire")
+    retire.add_argument("project")
+    retire.add_argument(
+        "--yes",
+        action="store_true",
+        help="Back up, unregister, move the store to _to_delete/; without it, only preview",
+    )
     hook = sub.add_parser("hook")
     hook.add_argument("--client", required=True, choices=["claude-code", "codex"])
     space = sub.add_parser("space")
@@ -133,6 +150,9 @@ def parser() -> argparse.ArgumentParser:
     new_space.add_argument("space_id")
     new_space.add_argument("--name")
     space_commands.add_parser("list")
+    space_commands.add_parser(
+        "refresh", help="Regenerate every company's walls (personal locations included)"
+    )
     budget = sub.add_parser("rules-budget")
     budget.add_argument("--paths", nargs="+", type=Path)
     budget.add_argument("--text", action="store_true")
@@ -176,7 +196,9 @@ def _local_check(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
-def _forget_report(project: str, target: str, result: dict[str, Any]) -> tuple[str, int]:
+def _forget_report(
+    project: str, target: str, result: dict[str, Any], any_space: bool = False
+) -> tuple[str, int]:
     """Readable forget preview or result, and the exit code (2: text may still be on disk)."""
     preview = result["dry_run"]
     lines = [
@@ -213,8 +235,8 @@ def _forget_report(project: str, target: str, result: dict[str, Any]) -> tuple[s
             lines.append(f"  ... and {group['more']} more")
     if preview:
         lines.append(
-            "To delete permanently, run: project-context forget "
-            f"{_shown(project)} {_shown(target)} --yes"
+            "To delete permanently, run: "
+            + models.apply_command("forget", _shown(project), _shown(target), any_space=any_space)
         )
         return "\n".join(lines), 0
     for path in result.get("backups_untouched", []):
@@ -349,19 +371,26 @@ def main(argv: list[str] | None = None) -> int:
 
             result = hooks.handle_hook(engine, args.client, payload)
         elif command == "space":
-            from .spaces import create_space, describe_spaces
+            from . import spaces as space_tools
 
             if args.space_command == "new":
-                result = create_space(args.space_id, args.name)
+                result = space_tools.create_space(args.space_id, args.name)
+            elif args.space_command == "refresh":
+                result = space_tools.with_wall_refresh({}, None)
+                result.setdefault("walls", "no company space: nothing to write")
             else:
-                result = describe_spaces()
+                result = space_tools.describe_spaces()
         elif command == "register":
             from .routing import publish_context
+            from .spaces import with_wall_refresh
 
             result = engine.register(args.root, args.name)
             publish_context(engine, result["project_id"])
+            with_wall_refresh(result, Path(result["root"]))
         elif command == "resolve":
-            result = engine.resolve_project(args.client, args.session, args.project, args.workspace)
+            result = engine.caller_resolve(
+                args.client, args.session, args.project, args.workspace, may_bind=False
+            )
         elif command == "bind":
             result = engine.bind_session(args.client, args.session, args.project)
         elif command == "projects":
@@ -448,6 +477,14 @@ def main(argv: list[str] | None = None) -> int:
             from .reuse_gate import record_preflight
 
             result = record_preflight(engine, args.project, **json.loads(args.value))
+        elif command == "design-preflight":
+            from .design_gate import record_design
+
+            result = record_design(engine, args.project, **json.loads(args.value))
+        elif command == "visual-proof":
+            from .design_gate import record_visual_proof
+
+            result = record_visual_proof(engine, args.project, **json.loads(args.value))
         elif command == "verify-command":
             from .verify_gate import command_config, public_config
 
@@ -462,6 +499,18 @@ def main(argv: list[str] | None = None) -> int:
             from .knowledge import forget
 
             result = forget(engine, args.project, args.target, dry_run=not args.yes)
+        elif command == "slim":
+            from .slim import slim
+
+            result = slim(engine, args.project, dry_run=not args.yes)
+        elif command == "retire":
+            from .retire import retire
+
+            result = retire(engine, args.project, dry_run=not args.yes)
+            if args.yes:
+                from .spaces import with_wall_refresh
+
+                with_wall_refresh(result, Path(result["root"]))
         elif command == "knowledge":
             result = engine.record_record(args.project, **json.loads(args.value))
         elif command == "entity":
@@ -499,9 +548,19 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=False, default=str))
         if command == "forget":
             # stdout stays JSON; the person running forget reads this on stderr.
-            text, code = _forget_report(args.project, args.target, result)
+            text, code = _forget_report(args.project, args.target, result, any_space)
             print(text, file=sys.stderr)
             return code
+        if command == "slim":
+            from .slim import report
+
+            print(report(args.project, result, any_space), file=sys.stderr)
+        if command == "retire":
+            from .retire import report as retire_report
+
+            print(retire_report(args.project, result, any_space), file=sys.stderr)
+        if command == "register" and result.get("warning"):
+            print("Warning: " + result["warning"], file=sys.stderr)
         return exit_code
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
         if args.command == "hook":

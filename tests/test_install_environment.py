@@ -8,6 +8,7 @@ import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -911,15 +912,173 @@ class InstallationTests(unittest.TestCase):
         self.assertFalse((self.profile / ".codex").exists())
         self.assertTrue((self.profile / ".claude/templates").is_symlink())
 
-    def test_reviewed_same_capability_migrates_with_restorable_backup(self):
+    def test_existing_skill_directory_is_a_preserved_collision(self):
+        # No adoption of hand-written copies: an existing directory blocks activation.
         target = self.profile / ".agents/skills/debug-helper"
         shutil.copytree(ROOT / "home/skills/debug-helper", target)
         original = (target / "SKILL.md").read_bytes()
-        self.assertEqual(self.run_install("--client", "codex"), 0)
-        self.assertTrue(target.is_symlink())
-        self.assertEqual(self.run_install("--client", "codex", "--unlink"), 0)
+        err = io.StringIO()
+        with redirect_stderr(err), redirect_stdout(io.StringIO()):
+            self.assertEqual(self.run_install("--client", "codex"), 1)
+        self.assertIn("Collision; preserved existing path: " + str(target), err.getvalue())
         self.assertFalse(target.is_symlink())
         self.assertEqual((target / "SKILL.md").read_bytes(), original)
+
+    # --- stale owned links (a skill removed from the repository) ----------------------
+
+    def stale_link(self, relative):
+        """An owned link, recorded in the journal, whose source has since been removed."""
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.run_install(), 0)
+        source = Path(self.tmp.name) / "removed-skill"
+        source.mkdir()
+        link = self.profile / relative
+        link.symlink_to(source, target_is_directory=True)
+        journal_path = self.profile / self.mod.JOURNAL_NAME
+        journal = json.loads(journal_path.read_text())
+        journal["links"][str(link)] = str(source)
+        journal_path.write_text(json.dumps(journal))
+        source.rmdir()
+        return link, journal_path
+
+    def test_install_moves_aside_owned_links_whose_source_is_gone(self):
+        for relative in (".agents/skills/doc-keeper", ".claude/skills/claude-mem-coexistence"):
+            with self.subTest(relative=relative):
+                link, journal_path = self.stale_link(relative)
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(self.run_install(), 0)
+                self.assertFalse(link.is_symlink())
+                self.assertIn("Moved aside stale owned link: " + str(link), out.getvalue())
+                self.assertNotIn(str(link), json.loads(journal_path.read_text())["links"])
+                aside = list((self.profile / ".project-context-backups").glob("*/" + link.name))
+                self.assertEqual(len(aside), 1)
+                self.assertTrue(aside[0].is_symlink())
+
+    def test_check_reports_stale_owned_links_without_moving_them(self):
+        link, journal_path = self.stale_link(".agents/skills/doc-keeper")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.run_install("--check")
+        self.assertIn(
+            "Stale owned link (source removed; install moves it aside): " + str(link),
+            out.getvalue(),
+        )
+        self.assertTrue(link.is_symlink())
+        self.assertIn(str(link), json.loads(journal_path.read_text())["links"])
+
+    def test_dangling_links_the_installer_does_not_own_are_left_alone(self):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.run_install(), 0)
+        source = Path(self.tmp.name) / "users-own"
+        source.mkdir()
+        link = self.profile / ".agents/skills/users-own"
+        link.symlink_to(source, target_is_directory=True)
+        source.rmdir()
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.run_install(), 0)
+        self.assertTrue(link.is_symlink())
+        self.assertFalse((self.profile / ".project-context-backups").exists())
+
+    def test_owned_link_repointed_by_the_user_is_not_pruned(self):
+        link, _ = self.stale_link(".agents/skills/doc-keeper")
+        link.unlink()
+        elsewhere = Path(self.tmp.name) / "elsewhere"
+        link.symlink_to(elsewhere, target_is_directory=True)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.run_install(), 0)
+        self.assertEqual(os.readlink(link), str(elsewhere))
+
+    def test_cabinet_links_whose_source_is_gone_are_moved_aside(self):
+        source = Path(self.tmp.name) / "gone"
+        source.mkdir()
+        link = self.profile / "cabinet/skills/gone"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(source, target_is_directory=True)
+        owned = {str(link): str(source)}
+        source.rmdir()
+        moved = self.mod.sync_links([], owned, profile=self.profile)
+        self.assertFalse(link.is_symlink())
+        self.assertEqual(owned, {})
+        (aside,) = list((self.profile / ".project-context-backups").glob("*/gone"))
+        self.assertTrue(aside.is_symlink())
+        self.assertEqual(os.readlink(aside), str(source))
+        self.assertEqual(moved, [(link, aside)])
+
+    def test_moved_aside_links_never_collide(self):
+        source = Path(self.tmp.name) / "gone"
+        links = [
+            self.profile / ".claude/skills/doc-keeper",
+            self.profile / ".agents/skills/doc-keeper",
+            self.profile / "cabinet/skills/doc-keeper",
+        ]
+        for link in links:
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(source, target_is_directory=True)
+        owned = {str(link): str(source) for link in links}
+        with patch.object(self.mod.time, "time_ns", return_value=1):
+            moved = self.mod.prune_stale_links(links[:2], self.profile, owned, {})
+            moved += self.mod.prune_stale_links(links[2:], self.profile, owned, {})
+        asides = [aside for _, aside in moved]
+        self.assertEqual(len(set(asides)), 3)
+        self.assertTrue(all(aside.is_symlink() for aside in asides))
+        self.assertFalse(any(link.is_symlink() for link in links))
+        self.assertEqual(owned, {})
+
+    # --- capability manifest: derived from disk plus hand-written entries ---------------
+
+    def test_manifest_covers_every_rule_skill_and_template_on_disk(self):
+        manifest = self.mod.capability_manifest()
+        sources = {item["id"]: item["source"] for item in manifest["capabilities"]}
+        expected = {
+            "rule." + p.stem: "home/rules/" + p.name for p in (ROOT / "home/rules").glob("*.md")
+        }
+        for path in (ROOT / "home/skills").glob("*/SKILL.md"):
+            expected["skill." + path.parent.name] = path.relative_to(ROOT).as_posix()
+        templates = ROOT / "templates"
+        for path in templates.rglob("*"):
+            if path.is_file():
+                name = path.relative_to(templates).as_posix().replace("/", ".")
+                expected["template." + name] = path.relative_to(ROOT).as_posix()
+        self.assertIn("skill.browser-tools", expected)
+        for identifier, source in expected.items():
+            self.assertEqual(sources.get(identifier), source, identifier)
+        for item in manifest["capabilities"]:
+            self.assertTrue((ROOT / item["source"]).exists(), item["id"])
+            self.assertEqual(set(item["clients"]), {"claude-code", "codex"}, item["id"])
+            self.assertTrue(item["behavior"], item["id"])
+        ids = [item["id"] for item in manifest["capabilities"]]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_hand_written_manifest_lists_only_what_cannot_be_derived(self):
+        listed = json.loads(self.mod.CAPABILITY_MANIFEST.read_text())["capabilities"]
+        derived = {item["id"]: item for item in self.mod.derived_capabilities()}
+        for item in listed:
+            if item["id"].split(".", 1)[0] in self.mod.DERIVED_KINDS:
+                # Only a genuine override of a file still on disk.
+                self.assertIn(item["id"], derived, item["id"])
+                generated = derived[item["id"]]
+                self.assertNotEqual(
+                    (item["clients"], item["tested_status"]),
+                    (generated["clients"], generated["tested_status"]),
+                    item["id"],
+                )
+            self.assertTrue((ROOT / item["source"]).exists(), item["id"])
+
+    def test_check_fails_on_a_stale_hand_written_entry(self):
+        manifest = Path(self.tmp.name) / "capabilities.json"
+        entry = {
+            "id": "skill.removed",
+            "source": "home/skills/removed/SKILL.md",
+            "clients": {"claude-code": "x", "codex": "x"},
+        }
+        manifest.write_text(json.dumps({"capabilities": [entry]}))
+        err = io.StringIO()
+        with patch.object(self.mod, "CAPABILITY_MANIFEST", manifest), redirect_stderr(
+            err
+        ), redirect_stdout(io.StringIO()):
+            self.assertEqual(self.run_install("--check"), 1)
+        self.assertIn("Missing canonical capability: skill.removed", err.getvalue())
 
     def test_claude_settings_symlink_target_is_not_modified(self):
         target = self.profile / "canonical-settings.json"
@@ -1506,8 +1665,9 @@ class InstallationTests(unittest.TestCase):
         self.assertTrue(permissions["blockReadsOutsideWorkingDirectories"])
         self.assertTrue(permissions["blockWritesOutsideWorkingDirectories"])
         self.assertIn("Read(//" + str(beta).lstrip("/") + "/**)", permissions["deny"])
+        # Review 9 (I1): the legacy Personal entry is written only when that folder exists.
         personal = str(self.profile / "Work/Personal").lstrip("/")
-        self.assertIn("Cd(//" + personal + "/**)", permissions["deny"])
+        self.assertNotIn("Cd(//" + personal + "/**)", permissions["deny"])
         self.assertNotIn("sandbox", settings)
         main_toml = (self.profile / ".codex/config.toml").read_text()
         self.assertIn("[permissions.space-acme.filesystem]", main_toml)
@@ -1585,7 +1745,10 @@ class InstallationTests(unittest.TestCase):
         (beta / ".company").unlink()
         self.install_with_profiles()
         deny = json.loads((acme / ".claude/settings.json").read_text())["permissions"]["deny"]
-        self.assertFalse(any("/Beta/" in rule for rule in deny))
+        # Review 9 (I1): without its marker Beta is a personal folder of the work root, so it
+        # stays denied once, as a personal location (no duplicate space entry).
+        beta_rule = "Read(//" + str(beta).lstrip("/") + "/**)"
+        self.assertEqual(deny.count(beta_rule), 1)
         self.assertFalse((beta / ".claude/settings.json").exists())
         self.assertNotIn("space-beta", (self.profile / ".codex/config.toml").read_text())
 
@@ -1662,7 +1825,8 @@ class InstallationTests(unittest.TestCase):
         self.assertEqual(parsed["permissions"]["space-acme"]["filesystem"][str(acme)], "write")
         parsed = tomllib.loads(main.read_text())
         self.assertEqual(parsed["permissions"]["space-acme"]["filesystem"][str(acme)], "write")
-        self.assertNotIn("default_permissions", parsed)
+        # Codex refuses profiles without a default; the main config names the built-in one.
+        self.assertEqual(parsed["default_permissions"], ":workspace")
         # Switching to the fallback replaces the selection; the two modes never coexist.
         self.install_with_profiles(False)
         for path in (company, cabinet):
@@ -1672,6 +1836,7 @@ class InstallationTests(unittest.TestCase):
             self.assertNotIn("default_permissions", parsed)
             self.assertNotIn("space-acme", parsed.get("permissions", {}))
         self.assertNotIn("permissions", tomllib.loads(main.read_text()))
+        self.assertNotIn("default_permissions", tomllib.loads(main.read_text()))
         self.assertEqual(tomllib.loads(company.read_text())["profiles"], {"fast": {"model": "x"}})
 
     def test_user_key_of_the_other_codex_mode_is_kept_and_reported(self):
@@ -1695,6 +1860,41 @@ class InstallationTests(unittest.TestCase):
         self.assertEqual(company.read_text(), 'default_permissions = "mine"\n')
         self.assertNotIn("sandbox_mode", tomllib.loads(cabinet.read_text()))
         self.assertIn(str(company) + " sets default_permissions", out.getvalue())
+
+    def test_company_walls_name_every_personal_location(self):
+        # Review 9 (I1): personal repos and files in the work root, the legacy Personal folder
+        # when it exists, and registered personal repos outside the work root are all denied.
+        acme = self.make_space("Acme", "acme")
+        work = self.profile / "Work"
+        (work / "mine/.project-memory/people").mkdir(parents=True)
+        (work / "Personal").mkdir()
+        (work / "todo.txt").write_text("x\n")
+        outside = self.profile / "elsewhere/side"
+        outside.mkdir(parents=True)
+        registry = self.profile / ".local/share/project-context/registry.sqlite"
+        registry.parent.mkdir(parents=True)
+        with sqlite3.connect(registry) as db:
+            db.execute("CREATE TABLE projects(project_id TEXT PRIMARY KEY,root TEXT,name TEXT)")
+            db.execute("INSERT INTO projects VALUES('1',?,'side')", (str(outside),))
+            db.execute("INSERT INTO projects VALUES('2',?,'web')", (str(acme / "web"),))
+        self.assertEqual(self.install_with_profiles(), 0)
+        deny = json.loads((acme / ".claude/settings.json").read_text())["permissions"]["deny"]
+        cabinet = self.profile / ".claude-spaces/acme/settings.json"
+        cabinet_deny = json.loads(cabinet.read_text())["permissions"]["deny"]
+        for path in (work / "mine", work / "Personal", outside):
+            rule = "Read(//" + str(path).lstrip("/") + "/**)"
+            self.assertIn(rule, deny)
+            self.assertIn(rule, cabinet_deny)
+        self.assertIn("Read(//" + str(work / "todo.txt").lstrip("/") + ")", deny)
+        self.assertFalse(any("/Acme" in rule for rule in deny))
+        main = (self.profile / ".codex/config.toml").read_text()
+        self.assertIn(json.dumps(str(work / "mine")) + ' = "deny"', main)
+        self.assertIn(json.dumps(str(outside)) + ' = "deny"', main)
+        # A repo cloned later is added by the next run (space new, register, retire, install).
+        (work / "later").mkdir()
+        self.assertEqual(self.install_with_profiles(), 0)
+        deny = json.loads((acme / ".claude/settings.json").read_text())["permissions"]["deny"]
+        self.assertIn("Read(//" + str(work / "later").lstrip("/") + "/**)", deny)
 
     def test_unsafe_folder_is_left_out_while_other_spaces_keep_walls(self):
         gamma = self.make_space("Ga*mma", "gamma")
@@ -1762,6 +1962,43 @@ class InstallationTests(unittest.TestCase):
                 self.assertEqual(self.install_with_profiles(), 0)
         self.assertIn("space acme: not fully configured", out.getvalue())
         self.assertTrue((self.profile / ".project-context-install.json").exists())
+
+    def test_main_config_with_space_profiles_names_a_default_profile(self):
+        # Codex refuses to load a config that defines [permissions] profiles without
+        # default_permissions; the main config gets the built-in :workspace default.
+        self.make_space("Acme", "acme")
+        self.assertEqual(self.install_with_profiles(), 0)
+        main = self.profile / ".codex/config.toml"
+        text = main.read_text()
+        self.assertIn("[permissions.space-acme.filesystem]", text)
+        self.assertTrue(
+            text.startswith(
+                "# project-context:space-default:start\n"
+                'default_permissions = ":workspace"\n'
+            ),
+            text[:120],
+        )
+        self.assertEqual(self.run_install("--unlink"), 0)
+        after = main.read_text() if main.exists() else ""
+        self.assertNotIn("default_permissions", after)
+        self.assertNotIn("space-acme", after)
+
+    def test_user_default_permissions_in_main_config_is_kept(self):
+        self.make_space("Acme", "acme")
+        main = self.profile / ".codex/config.toml"
+        main.parent.mkdir(parents=True, exist_ok=True)
+        main.write_text('default_permissions = ":read-only"\n')
+        self.assertEqual(self.install_with_profiles(), 0)
+        text = main.read_text()
+        self.assertNotIn("space-default", text)
+        self.assertEqual(text.count("default_permissions"), 1)
+        self.assertIn('default_permissions = ":read-only"', text)
+
+    def test_main_config_without_space_profiles_gets_no_default(self):
+        self.make_space("Acme", "acme")
+        self.assertEqual(self.install_with_profiles(False), 0)
+        main = self.profile / ".codex/config.toml"
+        self.assertNotIn("default_permissions", main.read_text() if main.exists() else "")
 
     def test_malformed_main_profiles_block_is_reported(self):
         self.make_space("Acme", "acme")
@@ -2185,7 +2422,7 @@ class InstallationTests(unittest.TestCase):
         secret_names = (".env", "secrets.json", "id_rsa", "deploy.pem")
         for name in secret_names:
             (skill / name).write_text("x")
-        cache = source / self.mod.CLAUDE_PLUGIN_CACHES["superpowers"] / "v1"
+        cache = source / self.mod.claude_plugin_caches()["superpowers"] / "v1"
         (cache / "skills/brainstorming").mkdir(parents=True)
         (cache / "skills/brainstorming/SKILL.md").write_text("cached")
         (cache / ".env").write_text("x")
@@ -2203,7 +2440,7 @@ class InstallationTests(unittest.TestCase):
         names = {path.name for path in staged}
         self.assertTrue((home / ".agents/skills/debug-helper/SKILL.md").is_file())
         self.assertTrue(
-            (home / self.mod.CLAUDE_PLUGIN_CACHES["superpowers"] / "v1/skills/brainstorming/SKILL.md")
+            (home / self.mod.claude_plugin_caches()["superpowers"] / "v1/skills/brainstorming/SKILL.md")
             .is_file()
         )
         self.assertFalse(names & set(secret_names + ("id_ed25519",)))
@@ -2217,7 +2454,7 @@ class InstallationTests(unittest.TestCase):
         (outside / "codex/config.toml").write_text("model = 'x'\n")
         (outside / "agents/skills/own").mkdir(parents=True)
         (outside / "agents/skills/own/SKILL.md").write_text("x")
-        os.symlink(str(ROOT / "home/skills/doc-keeper"), str(outside / "agents/skills/doc-keeper"))
+        os.symlink(str(ROOT / "home/skills/debug-helper"), str(outside / "agents/skills/debug-helper"))
         (self.profile / ".codex").symlink_to(outside / "codex", target_is_directory=True)
         (self.profile / ".agents").symlink_to(outside / "agents", target_is_directory=True)
         home = Path(self.tmp.name) / "stage-home"
@@ -2234,7 +2471,7 @@ class InstallationTests(unittest.TestCase):
         self.assertTrue(own.is_symlink())
         self.assertEqual(os.readlink(str(own)), os.path.realpath(str(outside / "agents/skills/own")))
         self.assertEqual(
-            os.readlink(str(home / ".agents/skills/doc-keeper")), str(ROOT / "home/skills/doc-keeper")
+            os.readlink(str(home / ".agents/skills/debug-helper")), str(ROOT / "home/skills/debug-helper")
         )
 
     def test_rehearsal_never_writes_through_links_into_the_repo_or_profile(self):
@@ -2246,7 +2483,7 @@ class InstallationTests(unittest.TestCase):
         (self.profile / ".claude/skills").symlink_to(ROOT / "home/skills", target_is_directory=True)
         for cache in ("superpowers", "understand-anything"):
             marker = (
-                self.profile / self.mod.CLAUDE_PLUGIN_CACHES[cache] / "v1/skills/s/SKILL.md"
+                self.profile / self.mod.claude_plugin_caches()[cache] / "v1/skills/s/SKILL.md"
             )
             marker.parent.mkdir(parents=True)
             marker.write_text("cached")
@@ -2633,15 +2870,19 @@ class InstallationTests(unittest.TestCase):
         capabilities = self.mod.locate_capabilities(self.external)
         names = {dest.name for dest, _ in self.mod.upstream_bindings("claude-code", self.profile, capabilities)}
         self.assertIn("understand", names)
-        marker = self.profile / self.mod.CLAUDE_PLUGIN_CACHES["understand-anything"] / "v/skills/u/SKILL.md"
+        marker = self.profile / self.mod.claude_plugin_caches()["understand-anything"] / "v/skills/u/SKILL.md"
         marker.parent.mkdir(parents=True)
         marker.write_text("x")
         names = {dest.name for dest, _ in self.mod.upstream_bindings("claude-code", self.profile, capabilities)}
         self.assertNotIn("understand", names)
+        # One source with the engine: the installer's Claude caches are space_layout's.
+        layout = self.mod.space_layout()
         self.assertEqual(
-            self.mod.PLUGIN_CACHE_PATHS,
-            tuple(self.mod.CLAUDE_PLUGIN_CACHES.values()) + (self.mod.CODEX_SUPERPOWERS_CACHE,),
+            self.mod.claude_plugin_caches(),
+            {name: ".claude/" + cache for name, cache in layout.CLAUDE_PLUGIN_CACHES.items()},
         )
+        self.assertFalse(layout.native_claude_plugin(self.profile / "elsewhere", "understand-anything"))
+        self.assertTrue(layout.native_claude_plugin(self.profile / ".claude", "understand-anything"))
 
 
 if __name__ == "__main__":

@@ -5,9 +5,9 @@ import os
 from pathlib import Path
 
 import pytest
+from helpers import ask, pointer_lines
 
 from project_context import retrieval, spaces
-from project_context.engine import Engine
 from project_context.hooks import handle_hook
 from project_context.models import LOOKUP_START
 
@@ -47,28 +47,16 @@ def seed(engine, root):
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def world(tmp_path, engine, monkeypatch):
     monkeypatch.delenv("PROJECT_CONTEXT_OFF", raising=False)
     root = tmp_path / "project"
     root.mkdir()
-    engine = Engine(tmp_path / "registry")
     return engine, seed(engine, root), root
 
 
 def hook(engine, root, event, client="codex", session="s", **extra):
     payload = {"hook_event_name": event, "session_id": session, "cwd": str(root), **extra}
     return handle_hook(engine, client, payload)
-
-
-def ask(engine, root, prompt, client="codex", session="s", turn="t"):
-    out = hook(engine, root, "UserPromptSubmit", client, session, turn_id=turn, prompt=prompt)
-    return out["hookSpecificOutput"]["additionalContext"]
-
-
-def pointer_lines(text):
-    if LOOKUP_START not in text:
-        return []
-    return [line for line in text.split(LOOKUP_START, 1)[1].splitlines() if line.startswith("- ")]
 
 
 @pytest.mark.parametrize("client", CLIENTS)
@@ -94,20 +82,6 @@ def test_shown_set_resets_after_clear_and_compact(world, client, source):
     first = pointer_lines(ask(engine, root, QUESTION, client, turn="1"))
     hook(engine, root, "SessionStart", client, source=source)
     assert pointer_lines(ask(engine, root, QUESTION, client, turn="2")) == first
-
-
-def test_post_compact_event_resets_too(world):
-    engine, _, root = world
-    first = pointer_lines(ask(engine, root, QUESTION, turn="1"))
-    hook(engine, root, "PostCompact")
-    assert pointer_lines(ask(engine, root, QUESTION, turn="2")) == first
-
-
-def test_resume_keeps_the_shown_set(world):
-    engine, _, root = world
-    first = pointer_lines(ask(engine, root, QUESTION, turn="1"))
-    hook(engine, root, "SessionStart", source="resume")
-    assert not set(first) & set(pointer_lines(ask(engine, root, QUESTION, turn="2")))
 
 
 @pytest.mark.parametrize("client", CLIENTS)
@@ -182,8 +156,7 @@ def test_switches_pause_injection(world, monkeypatch, switch):
     assert pointer_lines(ask(engine, root, QUESTION)) == []
 
 
-def test_other_space_records_are_never_injected(work_spaces, tmp_path):
-    engine = Engine(tmp_path / "registry")
+def test_other_space_records_are_never_injected(engine, work_spaces):
     roots = {"acme": work_spaces.acme / "repo", "mine": work_spaces.personal / "repo"}
     for root in roots.values():
         seed(engine, root)

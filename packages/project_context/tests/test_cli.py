@@ -1,4 +1,6 @@
+import io
 import json
+import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
@@ -6,8 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from project_context import cli, health
+from project_context import cli, health, retrieval, rules_budget, selftest, storage
 from project_context.engine import Engine
+from project_context.storage import RECORDS_FTS_ORPHANS
 
 
 def test_cli_registration_and_status(tmp_path, capsys):
@@ -21,8 +24,6 @@ def test_cli_registration_and_status(tmp_path, capsys):
 
 
 def test_hook_failure_is_visible(tmp_path, capsys, monkeypatch):
-    import io
-
     monkeypatch.setattr("sys.stdin", io.StringIO("{broken"))
     assert cli.main(["--registry", str(tmp_path), "hook", "--client", "codex"]) == 0
     result = json.loads(capsys.readouterr().out)
@@ -77,9 +78,6 @@ def test_cli_prepare_and_search_filters(tmp_path, capsys):
 
 
 def _failing_hook(monkeypatch, capsys, tmp_path, event):
-    import io
-    import sqlite3
-
     def locked(*_args, **_kwargs):
         raise sqlite3.OperationalError("database is locked")
 
@@ -103,8 +101,6 @@ def test_tool_and_stop_hook_failures_use_a_visible_system_message(tmp_path, caps
 
 
 def test_rules_budget_cli_reports_and_fails_over_the_limit(tmp_path, capsys):
-    from project_context import rules_budget
-
     rules = tmp_path / "rules"
     rules.mkdir()
     (rules / "a.md").write_text("x" * 100)
@@ -176,8 +172,6 @@ def test_doctor_rejects_unknown_check_before_repairing(fts_projects, capsys):
 
 
 def test_doctor_repair_says_why_a_broken_store_is_not_repaired(fts_projects, monkeypatch, capsys):
-    from project_context import storage
-
     one, _ = fts_projects
 
     def fail(*args, **kwargs):
@@ -192,8 +186,6 @@ def test_doctor_repair_says_why_a_broken_store_is_not_repaired(fts_projects, mon
 
 
 def test_doctor_repair_notes_an_index_still_out_of_step(fts_projects, monkeypatch, capsys):
-    from project_context import storage
-
     one, _ = fts_projects
     monkeypatch.setattr(storage, "rebuild_records_fts", lambda db: None)
     cli.main(["doctor", one, "--repair", "--check", "rule_budget"])
@@ -214,8 +206,6 @@ def test_doctor_rejects_unknown_check(health_home, capsys):
 
 
 def test_selftest_exit_code_follows_result(monkeypatch, capsys):
-    from project_context import selftest
-
     monkeypatch.setattr(selftest, "run", lambda: {"ok": False, "cases": []})
     assert cli.main(["selftest"]) == 1
     monkeypatch.setattr(selftest, "run", lambda: {"ok": True, "cases": []})
@@ -249,7 +239,6 @@ def test_plain_doctor_refreshes_every_index_without_the_prompt_cap(
     tmp_path, health_home, monkeypatch, capsys
 ):
     """Final fix C7: the LaunchAgent's plain `doctor` indexes graphs the prompt path defers."""
-    from project_context import retrieval
 
     root = tmp_path / "proj"
     root.mkdir()
@@ -284,8 +273,6 @@ def _orphan_fts_row(project: str) -> None:
 
 
 def _orphans(project: str) -> int:
-    from project_context.storage import RECORDS_FTS_ORPHANS
-
     with closing(Engine().connect(project)) as db:
         return int(db.execute(RECORDS_FTS_ORPHANS).fetchone()[0])
 
@@ -334,8 +321,6 @@ def test_doctor_repair_needs_a_project(health_home, capsys):
 
 
 def test_doctor_repair_keeps_rebuilt_records_searchable(fts_projects):
-    from project_context import storage
-
     one, _ = fts_projects
     with closing(Engine().connect(one)) as db, db:
         db.execute(

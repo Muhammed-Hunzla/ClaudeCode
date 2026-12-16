@@ -1,6 +1,5 @@
 """Run upstream deterministic Understand Anything parser/merge on context only."""
 
-import hashlib
 import json
 import shutil
 import subprocess
@@ -9,6 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .fs_safety import file_sha256
 from .routing import MARKER, atomic_write, projection_lock, publish_context, reject_symlink_path
 
 # Tested upstream script contract. Upgrades require rerunning integration tests and review.
@@ -30,7 +30,7 @@ def refresh_context_graph(
     scripts = [skill / name for name in ("parse-knowledge-base.py", "merge-knowledge-graph.py")]
     if not all(p.is_file() for p in scripts):
         raise FileNotFoundError("Understand Anything knowledge scripts are not installed")
-    fingerprints = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in scripts}
+    fingerprints = {p.name: file_sha256(p) for p in scripts}
     if fingerprints != UPSTREAM_SHA256:
         raise ValueError(
             "Understand Anything script version changed; review/test adapter before refresh"

@@ -1,13 +1,15 @@
 import json
 import os
 import pwd
+import re
 import sqlite3
 import stat
 from pathlib import Path
 
 import pytest
 
-from project_context import space_layout, spaces
+from project_context import rules_budget, space_layout, spaces
+from project_context.imports import discover_history
 
 
 def test_state_dir_follows_home_and_is_private(tmp_path, monkeypatch):
@@ -68,12 +70,6 @@ def test_space_for_path_marker_and_realpath(work_spaces, tmp_path):
     elsewhere.mkdir()
     (work_spaces.acme / "linked").symlink_to(elsewhere, target_is_directory=True)
     assert spaces.space_for_path(work_spaces.acme / "linked").id == "personal"
-
-
-def test_same_space(work_spaces):
-    assert spaces.same_space(work_spaces.acme / "repo", work_spaces.acme / "notes")
-    assert not spaces.same_space(work_spaces.acme, work_spaces.beta)
-    assert spaces.same_space(work_spaces.home / "Documents", work_spaces.personal)
 
 
 def test_cabinet_dirs(work_spaces):
@@ -167,7 +163,7 @@ def test_stray_markers_are_walled_off(work_spaces, tmp_path):
         (folder / ".company").write_text(text)
     for label, (folder, _) in cases.items():
         assert spaces.space_for_path(folder / "f").id == "invalid:" + str(folder), label
-        assert not spaces.same_space(folder, work_spaces.personal), label
+        assert spaces.space_for_path(folder).id != "personal", label
     assert spaces.space_for_path(work_spaces.personal / "repo").id == "personal"
     assert spaces.space_for_path(work_spaces.beta / "repo").id == "beta"
     assert [space.id for space in spaces.list_spaces()] == ["acme", "beta", "personal"]
@@ -451,13 +447,9 @@ def test_pin_db_is_private_and_state_dir_tightened(work_spaces):
     assert stat.S_IMODE(spaces.state_dir().stat().st_mode) == 0o700
 
 
-def test_history_discovery_reads_the_active_client_folder(tmp_path, monkeypatch):
-    from project_context.engine import Engine
-    from project_context.imports import discover_history
-
+def test_history_discovery_reads_the_active_client_folder(tmp_path, engine, monkeypatch):
     root = tmp_path / "app"
     root.mkdir()
-    engine = Engine(tmp_path / "registry")
     project = engine.register(root)["project_id"]
     cabinet = tmp_path / "cabinet"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cabinet))
@@ -471,8 +463,6 @@ def test_history_discovery_reads_the_active_client_folder(tmp_path, monkeypatch)
 
 
 def test_rules_budget_uses_the_shared_client_folder(tmp_path, monkeypatch):
-    from project_context import rules_budget
-
     monkeypatch.setenv("HOME", str(tmp_path))
     # Final fix D2: the default also counts CLAUDE.md (and its @ imports, none here).
     home = tmp_path / ".claude"
@@ -483,8 +473,6 @@ def test_rules_budget_uses_the_shared_client_folder(tmp_path, monkeypatch):
 
 
 def test_no_hard_coded_client_folders_in_the_package():
-    import re
-
     source = Path(spaces.__file__).parent
     pattern = re.compile(r"home\(\)\s*/\s*[\"']\.(?:claude|codex)\b")
     assert [p.name for p in source.glob("*.py") if pattern.search(p.read_text())] == []

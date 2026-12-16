@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -14,8 +15,22 @@ from pathlib import Path
 
 import pytest
 
-from project_context import cli, health, knowledge, retrieval, spaces
+from project_context import (
+    cli,
+    continuity,
+    git_tools,
+    health,
+    ingest,
+    knowledge,
+    retrieval,
+    rules_budget,
+    space_layout,
+    spaces,
+    storage,
+)
+from project_context.engine import Engine
 from project_context.hooks import handle_hook
+from project_context.routing import publish_context
 
 OWNER = "project-context-environment"
 EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PostCompact"]
@@ -546,8 +561,6 @@ def test_session_start_with_a_healthy_install_shows_no_health_line(health_home, 
 
 
 def _project(home: Path, name: str = "app", parent: Path | None = None):
-    from project_context.engine import Engine
-
     root = (parent or home / "code") / name
     root.mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(root)], check=True)
@@ -562,8 +575,6 @@ def _commit(git, root: Path, message: str) -> None:
 
 
 def _company(home: Path, ident: str = "acme") -> Path:
-    from project_context import space_layout
-
     root = home / "Work" / ident.capitalize()
     root.mkdir(parents=True)
     (root / space_layout.MARKER).write_text(
@@ -579,8 +590,6 @@ def _fails(name: str) -> health.CheckResult:
 
 
 def test_memory_map_freshness(health_home):
-    from project_context.routing import publish_context
-
     engine, project, _ = _project(health_home)
     assert _fails("memory_map_freshness").detail == "stale context map in 1 project(s)"
     publish_context(engine, project)
@@ -588,8 +597,6 @@ def test_memory_map_freshness(health_home):
 
 
 def test_code_graph_freshness(health_home, git):
-    from project_context import git_tools
-
     _, _, root = _project(health_home)
     assert health.run(["code_graph_freshness"])[0].detail == "no code graphs"
     (root / "a.py").write_text("a = 1\n")
@@ -608,8 +615,6 @@ def test_code_graph_freshness(health_home, git):
 
 
 def test_rule_budget(health_home, monkeypatch):
-    from project_context import rules_budget
-
     assert health.run(["rule_budget"])[0].detail == "no always-loaded rules installed"
     rules = health_home / ".claude/rules"
     rules.mkdir()
@@ -623,8 +628,6 @@ def test_rule_budget(health_home, monkeypatch):
 
 
 def test_quarantined_secrets(health_home, monkeypatch):
-    from project_context import ingest
-
     _project(health_home)
     assert health.run(["quarantined_secrets"])[0].ok  # the real read-only count
     monkeypatch.setattr(ingest, "quarantine_count", lambda engine, project: 0)
@@ -716,8 +719,6 @@ def test_records_index_compares_fts_rows_with_records(health_home):
 
 
 def _store_snapshot(root: Path) -> dict:
-    import sqlite3
-
     store = root / ".project-memory/memory.sqlite"
     files = sorted(
         str(path.relative_to(root))
@@ -745,8 +746,6 @@ def test_run_never_writes_creates_or_migrates_project_stores(health_home, git):
 
 
 def test_an_older_store_is_reported_not_migrated(health_home):
-    import sqlite3
-
     engine, project, root = _project(health_home)
     store = root / ".project-memory/memory.sqlite"
     with engine.connect(project) as db:
@@ -763,7 +762,6 @@ def test_an_older_store_is_reported_not_migrated(health_home):
     assert _store_snapshot(root) == before
     with sqlite3.connect(store.as_uri() + "?mode=ro", uri=True) as db:
         version = db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
-    from project_context import storage
 
     assert (version or 0) < storage.SCHEMA_VERSION  # still not upgraded
 
@@ -780,7 +778,6 @@ def test_a_missing_store_is_reported_not_created(health_home):
 
 def test_results_status_and_card_never_cross_a_wall(health_home, git, monkeypatch):
     """Two walled company spaces plus personal: health output names no project or path."""
-    from project_context import ingest
 
     secret_names, secret_paths = [], []
     for ident, project_name in (("acme", "zebrafinch-ledger"), ("beta", "okapi-payroll")):
@@ -880,8 +877,6 @@ def test_a_legacy_skipped_entry_loads_as_skipped(health_home):
 
 
 def test_a_store_changing_during_the_read_is_retried_then_busy(health_home, monkeypatch):
-    from project_context import storage
-
     _project(health_home)
     ticks = iter(range(10_000))
     monkeypatch.setattr(storage, "store_fingerprint", lambda root: next(ticks))
@@ -896,10 +891,6 @@ def test_a_store_changing_during_the_read_is_retried_then_busy(health_home, monk
 
 
 def test_a_read_error_is_retried_once_then_counted_unreadable(health_home, monkeypatch):
-    import sqlite3
-
-    from project_context import ingest
-
     _project(health_home)
     errors = [sqlite3.DatabaseError("torn")]
 
@@ -929,8 +920,6 @@ def test_an_unreadable_store_is_never_called_another_schema(health_home):
 
 
 def test_a_newer_store_fails_without_promising_an_upgrade(health_home):
-    from project_context import storage
-
     engine, project, _ = _project(health_home)
     with engine.connect(project) as db:
         db.execute(
@@ -951,8 +940,6 @@ def test_one_bad_store_does_not_abort_the_check(health_home):
 
 
 def test_run_deadline_skips_unreached_checks_and_keeps_real_results(health_home, monkeypatch):
-    import time
-
     health.write_status([health.CheckResult(n, True, "fine") for n in health.CHECKS])
     status = health.load_status()
     assert status is not None
@@ -978,10 +965,6 @@ def test_run_deadline_skips_unreached_checks_and_keeps_real_results(health_home,
 
 
 def test_the_deadline_also_stops_a_check_between_projects(health_home, monkeypatch):
-    import time
-
-    from project_context import ingest
-
     for index in range(3):
         _project(health_home, f"p{index}")
 
@@ -996,8 +979,6 @@ def test_the_deadline_also_stops_a_check_between_projects(health_home, monkeypat
 
 
 def test_code_graph_diff_skips_head_and_ignores_renames(health_home, git, monkeypatch):
-    from project_context import git_tools
-
     _, _, root = _project(health_home)
     (root / "a.py").write_text("a = 1\n")
     _commit(git, root, "one")
@@ -1024,8 +1005,6 @@ def test_code_graph_diff_skips_head_and_ignores_renames(health_home, git, monkey
 
 
 def test_one_registry_snapshot_per_run(health_home, monkeypatch):
-    from project_context.engine import Engine
-
     _project(health_home)
     calls = []
     real = Engine.projects
@@ -1041,7 +1020,6 @@ def test_one_registry_snapshot_per_run(health_home, monkeypatch):
 
 def test_memory_map_reads_only_the_context_graph_tail(health_home, monkeypatch):
     from project_context import engine as engine_module
-    from project_context.routing import publish_context
 
     engine, project, root = _project(health_home)
     publish_context(engine, project)
@@ -1072,8 +1050,6 @@ def test_memory_map_reads_only_the_context_graph_tail(health_home, monkeypatch):
 
 
 def test_a_store_without_a_migrations_table_is_older_not_unreadable(health_home):
-    from project_context import storage
-
     engine, project, root = _project(health_home)
     with engine.connect(project) as db:
         db.execute("DROP TABLE schema_migrations")
@@ -1087,8 +1063,6 @@ def test_a_store_without_a_migrations_table_is_older_not_unreadable(health_home)
 
 
 def test_busy_and_older_stores_have_their_own_note(health_home, monkeypatch):
-    from project_context import storage
-
     _project(health_home)
     ticks = iter(range(10_000))
     monkeypatch.setattr(storage, "store_fingerprint", lambda root: next(ticks))
@@ -1097,8 +1071,6 @@ def test_busy_and_older_stores_have_their_own_note(health_home, monkeypatch):
 
 
 def test_an_unusable_context_graph_is_a_note(health_home):
-    from project_context.routing import publish_context
-
     engine, project, root = _project(health_home)
     publish_context(engine, project)
     graph = root / ".project-memory/context/.ua/knowledge-graph.json"
@@ -1442,10 +1414,7 @@ def test_the_installer_is_loaded_once_per_run(health_home, monkeypatch):
     assert len(calls) == 2  # a new run loads it again
 
 
-def test_failures_reach_the_start_card(health_home, tmp_path):
-    from project_context import continuity
-    from project_context.engine import Engine
-
+def test_failures_reach_the_start_card(health_home, tmp_path, engine):
     health.write_status(
         [
             health.CheckResult("launch_agent", False, "not loaded", "./setup.sh"),
@@ -1456,7 +1425,6 @@ def test_failures_reach_the_start_card(health_home, tmp_path):
     )
     root = tmp_path / "proj"
     root.mkdir()
-    engine = Engine(tmp_path / "registry")
     project = engine.register(root)["project_id"]
     card = continuity.session_card(engine, project, "claude-code", "s", "startup")
     assert "launch_agent: not loaded (fix: ./setup.sh)" in card
